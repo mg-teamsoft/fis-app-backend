@@ -118,3 +118,19 @@ Structured `job.completed` / `job.failed` logs include `jobId`, `queueMs`, `s3Ms
 job creation and includes queue wait and S3 download; failure logs identify the
 failed stage. Compare p50/p95 and receipt accuracy on the same sample set to assess
 the speed improvement; a 50% reduction is not guaranteed.
+
+### Receipt list filters and VAT
+
+`GET /api/receipts/listReceiptListItems?year=2026&month=11` filters by the
+receipt transaction date using UTC month boundaries. Both parameters are optional;
+`year` alone selects the entire year. `month` (1–12) requires `year` (1000–9999).
+Invalid parameters return HTTP 400. When `year` is supplied, the new date range
+takes precedence over the legacy `transactionDate` filter. Existing business name,
+receipt number, and customer access scope filters still apply.
+
+Each list item includes `vatRate`, `vatAmount`, and
+`vatBreakdown: [{ "vatRate": 20, "vatAmount": 100 }]`.
+The breakdown currently wraps the single stored VAT pair; missing VAT returns
+null scalar fields and an empty list. Clients can use the list to prepare for
+multiple VAT rates. Persisting and extracting multiple rates will require a future
+update to the receipt model and OCR mapping.

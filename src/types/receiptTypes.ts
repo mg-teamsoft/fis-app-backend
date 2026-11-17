@@ -28,4 +28,7 @@ export interface ReceiptDataListItem {
     transactionDate: string | null;
     receiptNumber: string | null;
     totalAmount: number | null;
+    vatRate: number | null;
+    vatAmount: number | null;
+    vatBreakdown: { vatRate: number | null; vatAmount: number | null }[];
 }

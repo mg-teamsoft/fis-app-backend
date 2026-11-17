@@ -192,6 +192,17 @@ export async function listReceiptListItems(req: Request, res: Response) {
         
         const queryUserId = req.accessScope?.customerUserId ?? userId;
         const { businessName, receiptNumber, transactionDate } = req.query;
+        const { month, year } = req.query;
+
+        if (year !== undefined && (typeof year !== 'string' || !/^\d{4}$/.test(year) || Number(year) < 1000)) {
+            return res.status(400).json({ message: 'year must be a four-digit year between 1000 and 9999.' });
+        }
+        if (month !== undefined && (typeof month !== 'string' || !/^\d{1,2}$/.test(month) || Number(month) < 1 || Number(month) > 12)) {
+            return res.status(400).json({ message: 'month must be an integer between 1 and 12.' });
+        }
+        if (month !== undefined && year === undefined) {
+            return res.status(400).json({ message: 'year is required when month is provided.' });
+        }
 
         const query: any = {};
         if (queryUserId) query.userId = queryUserId;
@@ -220,10 +231,18 @@ export async function listReceiptListItems(req: Request, res: Response) {
             }
         }
 
+        if (year !== undefined) {
+            const startMonth = month === undefined ? 0 : Number(month) - 1;
+            query.transactionDate = {
+                $gte: new Date(Date.UTC(Number(year), startMonth, 1)),
+                $lt: new Date(Date.UTC(Number(year), month === undefined ? 12 : startMonth + 1, 1)),
+            };
+        }
+
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate');
+            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount');
 
         const response: ReceiptDataListItem[] = receipts.map((receipt) => ({
             id: receipt.id.toString(),
@@ -232,6 +251,14 @@ export async function listReceiptListItems(req: Request, res: Response) {
             transactionDate: receipt.transactionDate ? receipt.transactionDate.toISOString() : null,
             receiptNumber: receipt.receiptNumber,
             totalAmount: typeof receipt.totalAmount === 'number' ? receipt.totalAmount : null,
+            vatRate: typeof receipt.vatRate === 'number' ? receipt.vatRate : null,
+            vatAmount: typeof receipt.vatAmount === 'number' ? receipt.vatAmount : null,
+            vatBreakdown: typeof receipt.vatRate === 'number' || typeof receipt.vatAmount === 'number'
+                ? [{
+                    vatRate: typeof receipt.vatRate === 'number' ? receipt.vatRate : null,
+                    vatAmount: typeof receipt.vatAmount === 'number' ? receipt.vatAmount : null,
+                }]
+                : [],
         }));
 
         return res.json(response);
