@@ -1,3 +1,5 @@
+import { getVatRates, vatHeaders, workbookVatRates } from "../configs/vatConfig";
+import { vatExcelColumns, vatTotal } from "../utils/vatBreakdown";
 // src/services/excelWriter.ts
 import fs from "fs";
 import path from "path";
@@ -35,6 +37,7 @@ const HEADERS = [
     "KDV Oranı (%)",
     "İşlem Tipi",
     "Ödeme Tipi",
+
 ] as const;
 
 function monthYear(): string {
@@ -74,7 +77,7 @@ function toNumericOrNull(val: string | number | null | undefined): number | null
     return parsed === '' ? null : parsed;
 }
 
-function toRowArray(r: ReceiptData): (string | number)[] {
+function toRowArray(r: ReceiptData, rates: number[]): (string | number)[] {
     return [
         r.businessName ?? "",
         r.businessTaxNo ?? "",
@@ -85,6 +88,7 @@ function toRowArray(r: ReceiptData): (string | number)[] {
         r.transactionType?.kdvRate ?? "",
         r.transactionType?.type ?? "",
         r.paymentType ?? "",
+        ...vatExcelColumns(r, rates),
     ];
 }
 
@@ -123,6 +127,11 @@ export function enrichReceiptData(receipt: ReceiptData): void {
     if (total === null) {
         throw new Error("Excel'e dışa aktarma için toplam tutar gereklidir ve geçerli bir sayı olmalıdır.");
     }
+    if (receipt.vatBreakdown?.length) {
+        receipt.totalAmount = total;
+        receipt.kdvAmount = toNumericOrNull(receipt.kdvAmount) ?? vatTotal(receipt.vatBreakdown);
+        return;
+    }
     const kdv = toNumericOrNull(receipt.kdvAmount as any);
     const kdvRate = receipt.transactionType?.kdvRate ?? null;
 
@@ -148,7 +157,7 @@ export function enrichReceiptData(receipt: ReceiptData): void {
     if (isKdvRateMissing && !isKdvMissing && kdv !== null) {
         if (total !== null && total !== undefined && total !== 0) {
             const calcRate = (kdv * 100) / total;
-            const nearest = [1, 10, 20].reduce((prev, curr) =>
+            const nearest = getVatRates().reduce((prev, curr) =>
                 Math.abs(curr - calcRate) < Math.abs(prev - calcRate) ? curr : prev
             );
 
@@ -169,17 +178,19 @@ export function enrichReceiptData(receipt: ReceiptData): void {
     }
 }
 
-function setHeadersIfNew(ws: ExcelJS.Worksheet) {
+function setHeadersIfNew(ws: ExcelJS.Worksheet): number[] {
     const headerRowIndex = 3;
     const existingSecondHeader = ws.getCell(headerRowIndex, 2).value;
     if (ws.rowCount >= headerRowIndex && existingSecondHeader !== HEADERS[1]) {
         ws.spliceColumns(2, 0, []);
     }
 
-    ws.getRow(headerRowIndex).values = [...HEADERS];
+    const rates = workbookVatRates((ws.getRow(headerRowIndex).values as unknown[]).slice(10));
+    ws.getRow(headerRowIndex).values = [...HEADERS, ...vatHeaders(rates)];
     ws.getRow(headerRowIndex).font = { bold: true };
     ws.views = [{ state: "frozen", ySplit: headerRowIndex }]; // freeze above data
     ensureColumnStyles(ws);
+    return rates;
 }
 
 function setTitleAndPeriodIfNew(ws: ExcelJS.Worksheet, fullname: string, d = new Date()) {
@@ -210,6 +221,10 @@ function ensureColumnStyles(ws: ExcelJS.Worksheet) {
     ws.getColumn(7).width = 12; ws.getColumn(7).numFmt = "0";       // KDV rate
     ws.getColumn(8).width = 18;
     ws.getColumn(9).width = 14;
+    Array.from({ length: Math.max(0, ws.columnCount - 9) }, (_, i) => i + 10).forEach(index => {
+        ws.getColumn(index).width = 15;
+        ws.getColumn(index).numFmt = "#,##0.00";
+    });
 }
 
 export async function writeReceiptToS3WithMonthlySheets(
@@ -258,7 +273,8 @@ export async function writeReceiptToS3WithMonthlySheets(
 
         // Always append as ARRAY in the same column order
         enrichReceiptData(receipt);
-        const newRow = ws.addRow(toRowArray(receipt));
+        const rates = setHeadersIfNew(ws);
+        const newRow = ws.addRow(toRowArray(receipt, rates));
 
         // Style/fit
         //formatLastRow(ws);

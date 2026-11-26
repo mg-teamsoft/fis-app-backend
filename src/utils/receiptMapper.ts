@@ -1,3 +1,4 @@
+import { getVatBreakdown, vatTotal } from "./vatBreakdown";
 import { ReceiptData } from "../types/receiptTypes";
 
 type ReceiptPayload =
@@ -43,7 +44,7 @@ function toNumberOrFallback(value: unknown, fallback = 0): number {
 
 export function mapKdvAmountToVatAmount(data: ReceiptPayload): number | undefined {
   const receipt = normalizeReceiptDataPayload(data);
-  if (receipt?.kdvAmount === null || receipt?.kdvAmount === undefined) return undefined;
+  if (receipt?.kdvAmount === null || receipt?.kdvAmount === undefined) return receipt?.vatBreakdown?.length ? vatTotal(receipt.vatBreakdown) : undefined;
   return toNumberOrFallback(receipt.kdvAmount);
 }
 
@@ -62,7 +63,8 @@ export function mapReceiptDataToReceiptModel(
     receiptNumber: receipt.receiptNumber ?? "Bilinmiyor",
     totalAmount: toNumberOrFallback(receipt.totalAmount),
     vatAmount: mapKdvAmountToVatAmount(receipt) ?? 0,
-    vatRate: toNumberOrFallback(receipt.transactionType?.kdvRate),
+    vatBreakdown: getVatBreakdown(receipt),
+    vatRate: receipt.vatBreakdown?.length ? (receipt.vatBreakdown.length === 1 ? receipt.vatBreakdown[0].vatRate : 0) : toNumberOrFallback(receipt.transactionType?.kdvRate),
     transactionDate: parseTransactionDate(receipt.transactionDate) ?? new Date(),
     transactionType: receipt.transactionType?.type ?? "Bilinmiyor",
     paymentType: receipt.paymentType ?? "Bilinmiyor",
@@ -72,8 +74,14 @@ export function mapReceiptDataToReceiptModel(
 }
 
 // Optional utility to convert date string like "dd.mm.yyyy" or "yyyy-mm-dd"
-function parseTransactionDate(dateStr: string | null): Date | null {
-  if (!dateStr) return null;
+function parseTransactionDate(dateStr: unknown): Date | null {
+  if (dateStr instanceof Date) {
+    if (!Number.isFinite(dateStr.getTime())) return null;
+    const date = new Date(dateStr.getTime());
+    date.setUTCHours(0, 0, 0, 0);
+    return date;
+  }
+  if (typeof dateStr !== "string" || !dateStr.trim()) return null;
 
   const trimmed = dateStr.trim();
   const dotMatch = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(trimmed);

@@ -1,3 +1,4 @@
+import { reconstructTextractLines } from "../utils/textractLines";
 // services/textractService.ts
 import {
   TextractClient,
@@ -19,12 +20,5 @@ export async function extractTextFromBuffer(imageBytes: Uint8Array): Promise<str
 
   const response = await client.send(command);
 
-  const lines: string[] = [];
-  response?.Blocks?.forEach((block) => {
-    if (block.BlockType === 'LINE' && block.Text) {
-      lines.push(block.Text);
-    }
-  });
-
-  return lines;
+  return reconstructTextractLines(response.Blocks ?? []);
 }

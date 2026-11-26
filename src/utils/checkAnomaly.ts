@@ -1,3 +1,4 @@
+import { vatTotal } from "./vatBreakdown";
 import { ReceiptData } from '../types/receiptTypes';
 
 /**
@@ -14,7 +15,9 @@ export function checkAnomaly(receipt: ReceiptData): boolean {
   const isKDVGreaterThanTotal =
     kdvAmount !== null && totalAmount !== null && kdvAmount > totalAmount;
   
-  console.log('checkAnomaly return: ', isTotalMissing || isKDVInvalid || isKDVGreaterThanTotal)
 
-  return isTotalMissing || isKDVInvalid || isKDVGreaterThanTotal;
+  const details = receipt.vatBreakdown ?? [];
+  const isBreakdownInconsistent = details.length > 0 && kdvAmount !== null &&
+    Math.abs(Math.round(vatTotal(details) * 100) - Math.round(kdvAmount * 100)) > 1;
+  return Boolean(receipt.extractionWarnings?.length) || isTotalMissing || isKDVInvalid || isKDVGreaterThanTotal || isBreakdownInconsistent;
 }

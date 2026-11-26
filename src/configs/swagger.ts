@@ -50,6 +50,17 @@ const options: swaggerJsdoc.Options = {
               items: { $ref: '#/components/schemas/ReceiptProduct' },
             },
             kdvAmount: { type: 'number', nullable: true },
+            vatBreakdown: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['vatRate', 'vatAmount'],
+                properties: {
+                  vatRate: { type: 'number', minimum: 0, maximum: 100 },
+                  vatAmount: { type: 'number', minimum: 0 },
+                },
+              },
+            },
             totalAmount: { type: 'number', nullable: true },
             transactionType: {
               type: 'object',

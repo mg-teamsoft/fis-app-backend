@@ -9,7 +9,14 @@ export interface KDVInfo {
     [rate: string]: number;
 }
 
+export interface VatDetail {
+    vatRate: number;
+    vatAmount: number;
+}
+
 export interface ReceiptData {
+    extractionWarnings?: string[];
+    vatBreakdown?: VatDetail[];
     businessName: string | null;
     businessTaxNo: string | null;
     transactionDate: string | null;

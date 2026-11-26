@@ -1,5 +1,7 @@
 import { Schema, model, Document } from 'mongoose';
 
+import { VatDetail } from '../types/receiptTypes';
+
 // TypeScript Interface
 export interface ReceiptModel extends Document {
   userId: string;                 // who owns these rules
@@ -8,6 +10,7 @@ export interface ReceiptModel extends Document {
   receiptNumber: string;
   totalAmount: number;
   vatAmount: number;
+  vatBreakdown: VatDetail[];
   vatRate: number;
   transactionDate: Date;
   transactionType: string;
@@ -49,6 +52,13 @@ const ReceiptSchema = new Schema<ReceiptModel>(
     vatAmount: {
       type: Number,
       required: true,
+    },
+    vatBreakdown: {
+      type: [new Schema({
+        vatRate: { type: Number, required: true, min: 0, max: 100 },
+        vatAmount: { type: Number, required: true, min: 0 },
+      }, { _id: false })],
+      default: [],
     },
     vatRate: {
       type: Number,

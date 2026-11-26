@@ -1,13 +1,13 @@
 import { Request, Response } from 'express';
 import { beforeEach, expect, it, jest } from '@jest/globals';
-jest.mock('../models/ReceiptModel', () => ({ __esModule: true, default: { find: jest.fn() } }));
+jest.mock('../models/ReceiptModel', () => ({ __esModule: true, default: { find: jest.fn(), findOneAndUpdate: jest.fn() } }));
 jest.mock('../utils/jwtUtil', () => ({ JwtUtil: { extractUser: jest.fn() } }));
 jest.mock('../services/s3Service', () => ({ createPresignedGetUrl: jest.fn() }));
 jest.mock('../utils/consumeQuota', () => ({ consumeQuota: jest.fn() }));
 jest.mock('../models/JobModel', () => ({ JobModel: {} }));
 import ReceiptModel from '../models/ReceiptModel';
 import { JwtUtil } from '../utils/jwtUtil';
-import { listReceiptListItems } from './receiptController';
+import { listReceiptListItems, updateReceiptVat, createReceiptInternal } from './receiptController';
 
 const select = jest.fn<() => Promise<any[]>>();
 beforeEach(() => {
@@ -61,4 +61,38 @@ it('requires authentication', async () => {
     (JwtUtil.extractUser as jest.Mock<() => Promise<any>>).mockResolvedValue({});
     expect((await list()).status).toHaveBeenCalledWith(401);
     expect(ReceiptModel.find).not.toHaveBeenCalled();
+});
+
+it('updates only the owner receipt and totals the dynamic details', async () => {
+    const details = [{ vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }];
+    (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ vatBreakdown: details } as never);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await updateReceiptVat({ params: { id: 'receipt' }, body: { vatBreakdown: details } } as unknown as Request, res as unknown as Response);
+    expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith({ _id: 'receipt', userId: 'owner' },
+        { $set: { vatBreakdown: details, vatAmount: 21, vatRate: 0 } }, { new: true, runValidators: true });
+});
+it('rejects invalid details before updating', async () => {
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await updateReceiptVat({ params: { id: 'receipt' }, body: { vatBreakdown: [{ vatRate: 10, vatAmount: -1 }] } } as unknown as Request, res as unknown as Response);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
+});
+
+it('preserves the already-mapped excel/write payload with a Date and VAT breakdown', async () => {
+    const body = {
+        businessName: 'Market', receiptNumber: '0083', totalAmount: 568.45,
+        transactionDate: new Date('2026-11-25T00:00:00.000Z'),
+        transactionType: 'ALIŞVERİŞ', paymentType: 'Kredi Kartı',
+        vatAmount: 24.43, vatRate: 0,
+        vatBreakdown: [{ vatRate: 1, vatAmount: 4.44 }, { vatRate: 20, vatAmount: 19.99 }],
+    };
+    (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({
+        value: { ...body, _id: 'receipt' }, lastErrorObject: { updatedExisting: true },
+    } as never);
+    const result = await createReceiptInternal({ body: {} } as Request, { bodyOverride: body });
+    expect(result.ok).toBe(true);
+    expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionDate: body.transactionDate }),
+        { $set: { ...body, userId: 'owner' } }, expect.anything()
+    );
 });

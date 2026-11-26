@@ -33,7 +33,7 @@ describe("enrichReceiptData", () => {
     });
 
     expect(() => enrichReceiptData(receipt)).toThrow(
-      "Total amount is required for Excel export and must be a valid number."
+      "Excel'e dışa aktarma için toplam tutar gereklidir ve geçerli bir sayı olmalıdır."
     );
   });
 
@@ -45,7 +45,7 @@ describe("enrichReceiptData", () => {
     });
 
     expect(() => enrichReceiptData(receipt)).toThrow(
-      "KDV rate and KDV amount must not both be less than or equal to 0 for Excel export."
+      "Excel'e dışa aktarma için KDV oranı ve KDV tutarınından en az birinin O'dan büyük olması gerekir ."
     );
   });
 
@@ -105,3 +105,12 @@ describe("enrichReceiptData", () => {
     expect(receipt.transactionType?.kdvRate).toBe(18);
   });
 });
+
+ it("does not infer a single rate for a mixed receipt", () => {
+    const receipt = buildReceipt({ totalAmount: 500, kdvAmount: null, vatBreakdown: [
+      { vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }
+    ] });
+    enrichReceiptData(receipt);
+    expect(receipt.kdvAmount).toBe(21);
+    expect(receipt.transactionType).toBeNull();
+ });

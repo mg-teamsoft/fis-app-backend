@@ -1,3 +1,5 @@
+import { getVatRates, vatHeaders, workbookVatRates } from "../configs/vatConfig";
+import { vatExcelColumns } from "../utils/vatBreakdown";
 import fs from 'fs';
 import path from 'path';
 import ExcelJS from 'exceljs';
@@ -11,7 +13,7 @@ function ensureOutputDir() {
   if (!fs.existsSync(OUTPUT_DIR)) fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 }
 
-function receiptToRow(receipt: ReceiptData) {
+function receiptToRow(receipt: ReceiptData, rates: number[]) {
   return [
     receipt.businessName ?? '',
     receipt.businessTaxNo ?? '',
@@ -21,7 +23,8 @@ function receiptToRow(receipt: ReceiptData) {
     receipt.totalAmount ?? '',
     receipt.transactionType ? `${receipt.transactionType.kdvRate}` : '',
     receipt.transactionType ? `${receipt.transactionType.type}` : '',
-    receipt.paymentType ?? ''
+    receipt.paymentType ?? '',
+    ...vatExcelColumns(receipt, rates)
   ];
 }
 
@@ -55,7 +58,9 @@ export async function writeReceiptToExcel(receipt: ReceiptData): Promise<{ fileP
           'Ödeme Tipi'
         ];
       }
-      data.push(receiptToRow(receipt));
+      const rates = workbookVatRates(data[0]?.slice(9) ?? []);
+      data[0] = [...data[0].slice(0, 9), ...vatHeaders(rates)];
+      data.push(receiptToRow(receipt, rates));
       const updatedSheet = XLSX.utils.aoa_to_sheet(data);
       workbook.Sheets[workbook.SheetNames[0]] = updatedSheet;
     } else {
@@ -71,7 +76,8 @@ export async function writeReceiptToExcel(receipt: ReceiptData): Promise<{ fileP
         'İşlem Tipi',
         'Ödeme Tipi'
       ];
-      const rows = [headers, receiptToRow(receipt)];
+      const rates = getVatRates();
+      const rows = [[...headers, ...vatHeaders(rates)], receiptToRow(receipt, rates)];
       worksheet = XLSX.utils.aoa_to_sheet(rows);
       workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, SHEET_NAME);

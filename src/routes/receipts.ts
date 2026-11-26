@@ -1,6 +1,8 @@
 import express from 'express';
 import {
   createReceipt,
+  updateReceiptVat,
+  getReceiptVatRates,
   listReceipts,
   getReceiptDetail,
   exportReceiptsToExcel,
@@ -15,6 +17,8 @@ router.post('/', auditInterceptor('RECEIPT_CREATE'), checkImageQuota, createRece
 router.get('/', auditInterceptor('RECEIPT_LIST'), listReceipts);
 router.get('/listReceiptListItems', auditInterceptor('RECEIPT_LIST_ITEM'), listReceiptListItems);
 router.get('/export', auditInterceptor('RECEIPT_EXPORT'), exportReceiptsToExcel);
+router.patch('/:id', auditInterceptor('RECEIPT_UPDATE'), updateReceiptVat);
+router.get('/vat-rates', getReceiptVatRates);
 router.get('/:id', auditInterceptor('RECEIPT_DETAIL'), getReceiptDetail);
 
 export default router;

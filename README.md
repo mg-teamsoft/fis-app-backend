@@ -130,7 +130,30 @@ receipt number, and customer access scope filters still apply.
 
 Each list item includes `vatRate`, `vatAmount`, and
 `vatBreakdown: [{ "vatRate": 20, "vatAmount": 100 }]`.
-The breakdown currently wraps the single stored VAT pair; missing VAT returns
-null scalar fields and an empty list. Clients can use the list to prepare for
-multiple VAT rates. Persisting and extracting multiple rates will require a future
-update to the receipt model and OCR mapping.
+The breakdown contains stored VAT details, falling back to the legacy VAT pair
+for older records. Missing VAT returns null scalar fields and an empty list.
+
+### Çoklu KDV
+
+Fiş modeli ve OCR `ReceiptData` sonucu opsiyonel `vatBreakdown` alanını destekler:
+
+```json
+{"vatAmount":31.25,"vatBreakdown":[{"vatRate":1,"vatAmount":1.25},{"vatRate":10,"vatAmount":10},{"vatRate":20,"vatAmount":20}]}
+```
+
+`vatAmount` (OCR'da `kdvAmount`) toplam KDV olarak korunur. Detaylar oran/tutar çiftlerinden oluşur; oranlar benzersiz, 0–100 arasında, tutarlar sıfır veya pozitif olmalıdır. Destek dinamik olduğundan liste üç oranla sınırlı değildir. Çok oranlı fişlerde eski `vatRate` alanı 0 olur; istemciler detay listesini kullanmalıdır. Detay yoksa eski kayıtlar bilinen oran ve tutardan okunur, veri göçü gerekmez.
+
+Detay ve liste API yanıtları `vatBreakdown` içerir. Düzenleme ekranı, mevcut receipts router adresinde `PATCH /:id` isteğine `vatBreakdown` ve isteğe bağlı `vatAmount` gönderir. Toplam gönderilmezse dolu listenin toplamı kullanılır. Açıkça gönderilen toplam korunur. Bu uç nokta yalnızca oturum sahibinin fişini düzenler ve kota tüketmez. Bu depoda mobil/web ekran kaynakları bulunmadığından ekranların bu alana bağlanması istemci deposunda yapılmalıdır.
+
+Excel çıktılarında mevcut kolonlar korunur, sona yapılandırılmış oranların KDV kolonları eklenir (varsayılan: `KDV %1`, `KDV %10`, `KDV %20`). İlgili oran bulunmuyorsa hücre 0 olur. Diğer oranlar toplam KDV içinde kalır. Önceden oluşturulmuş çalışma kitaplarındaki eski satırlar yeniden hesaplanmaz.
+
+
+KDV oranları merkezi olarak `VAT_RATES` ortam değişkeniyle yönetilir:
+
+```env
+VAT_RATES=1,10,20
+```
+
+Örneğin `VAT_RATES=1,8,18,25` yapılıp servis yeniden başlatıldığında yeni Excel çıktıları, OCR yönergesi ve tek oran tamamlama işlemi bu oranları kullanır. Ayar yoksa varsayılan `1,10,20` kullanılır. Oranlar virgülle ayrılır; ondalık oran için nokta kullanılır (`2.5`). Hatalı/boş ayar servis başlangıcında reddedilir; tekrarlar temizlenir, oranlar sıralanır.
+
+Ekranlar oran seçeneklerini oturum doğrulamalı `GET /api/receipts/vat-rates` üzerinden `{ "vatRates": [1,10,20] }` biçiminde alabilir. Eski fişlerdeki farklı oranlar kayıt ve düzenleme sırasında kabul edilmeye devam eder. Mevcut Excel dosyasına ekleme yapılırken eski oran kolonları yerinde kalır ve yeni oran kolonları sona eklenir; eski hücrelerin başlıkları değiştirilmez.

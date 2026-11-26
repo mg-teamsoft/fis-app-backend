@@ -1,3 +1,5 @@
+import { getVatRates, vatHeaders } from "../configs/vatConfig";
+import { getVatBreakdown, validateVatBreakdown, vatExcelColumns, vatTotal } from "../utils/vatBreakdown";
 // controllers/receiptController.ts
 import { Request, Response } from 'express';
 import ReceiptModel from '../models/ReceiptModel';
@@ -30,7 +32,9 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
 
         const incomingBody = options?.bodyOverride ?? req.body;
         const mappedVatAmount = mapKdvAmountToVatAmount(incomingBody);
-        const mappedReceipt = mappedVatAmount === undefined
+        // /excel/write already maps OCR data to the persistence shape.
+        // A VAT breakdown alone must not cause that model to be mapped again.
+        const mappedReceipt = incomingBody?.vatAmount !== undefined || mappedVatAmount === undefined
             ? incomingBody
             : mapReceiptDataToReceiptModel(
                 incomingBody,
@@ -57,6 +61,21 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
 
             if (jobVatAmount !== undefined && jobVatAmount > 0) {
                 receiptBody.vatAmount = jobVatAmount;
+                if (receiptBody.vatBreakdown === undefined && sourceJob?.receipt) {
+                    receiptBody.vatBreakdown = getVatBreakdown(sourceJob.receipt);
+                }
+            }
+        }
+
+        if (receiptBody.vatBreakdown !== undefined) {
+            try {
+                receiptBody.vatBreakdown = validateVatBreakdown(receiptBody.vatBreakdown);
+            } catch (error: any) {
+                return { ok: false, status: 400, body: { message: error.message } };
+            }
+            if (receiptBody.vatBreakdown.length) {
+                receiptBody.vatAmount ??= vatTotal(receiptBody.vatBreakdown);
+                receiptBody.vatRate = receiptBody.vatBreakdown.length === 1 ? receiptBody.vatBreakdown[0].vatRate : 0;
             }
         }
 
@@ -242,7 +261,7 @@ export async function listReceiptListItems(req: Request, res: Response) {
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount');
+            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount vatBreakdown');
 
         const response: ReceiptDataListItem[] = receipts.map((receipt) => ({
             id: receipt.id.toString(),
@@ -253,12 +272,9 @@ export async function listReceiptListItems(req: Request, res: Response) {
             totalAmount: typeof receipt.totalAmount === 'number' ? receipt.totalAmount : null,
             vatRate: typeof receipt.vatRate === 'number' ? receipt.vatRate : null,
             vatAmount: typeof receipt.vatAmount === 'number' ? receipt.vatAmount : null,
-            vatBreakdown: typeof receipt.vatRate === 'number' || typeof receipt.vatAmount === 'number'
-                ? [{
-                    vatRate: typeof receipt.vatRate === 'number' ? receipt.vatRate : null,
-                    vatAmount: typeof receipt.vatAmount === 'number' ? receipt.vatAmount : null,
-                }]
-                : [],
+            vatBreakdown: receipt.vatBreakdown?.length ? getVatBreakdown(receipt) :
+                (typeof receipt.vatRate === 'number' || typeof receipt.vatAmount === 'number'
+                    ? [{ vatRate: receipt.vatRate ?? null, vatAmount: receipt.vatAmount ?? null }] : []),
         }));
 
         return res.json(response);
@@ -290,6 +306,7 @@ export async function getReceiptDetail(req: Request, res: Response) {
             });
         }
         receipt.imageUrl = signedImageUrl;
+        receipt.vatBreakdown = getVatBreakdown(receipt);
 
         return res.json(receipt);
     } catch (error: any) {
@@ -319,6 +336,8 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
             },
         }).sort({ transactionDate: -1 });
 
+        const rates = getVatRates();
+        const headers = vatHeaders(rates);
         const sheetData = receipts.map((r) => ({
             'Şirket Adı': r.businessName,
             'Vergi No': r.businessTaxNo ?? '',
@@ -329,6 +348,7 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
             'KDV Oranı (%)': r.vatRate,
             'İşlem Tipi': r.transactionType,
             'Ödeme Tipi': r.paymentType,
+            ...Object.fromEntries(vatExcelColumns(r, rates).map((amount, i) => [headers[i], amount])),
         }));
 
         const workbook = XLSX.utils.book_new();
@@ -353,4 +373,39 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
         console.error('Error exporting receipts:', error);
         res.status(500).json({ message: 'Export failed', error: error.message });
     }
+}
+
+/** Edit VAT details without charging receipt creation quota. */
+export async function updateReceiptVat(req: Request, res: Response) {
+    try {
+        const { userId } = await JwtUtil.extractUser(req);
+        if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+        let details;
+        try {
+            details = validateVatBreakdown(req.body.vatBreakdown);
+            if (req.body.vatAmount !== undefined &&
+                (typeof req.body.vatAmount !== 'number' || !Number.isFinite(req.body.vatAmount) || req.body.vatAmount < 0)) {
+                throw new Error('vatAmount must be a non-negative number');
+            }
+        } catch (error: any) {
+            return res.status(400).json({ message: error.message });
+        }
+        const changes: Record<string, any> = { vatBreakdown: details };
+        if (req.body.vatAmount !== undefined) changes.vatAmount = req.body.vatAmount;
+        else if (details.length) changes.vatAmount = vatTotal(details);
+        if (details.length) changes.vatRate = details.length === 1 ? details[0].vatRate : 0;
+        const receipt = await ReceiptModel.findOneAndUpdate(
+            { _id: req.params.id, userId }, { $set: changes }, { new: true, runValidators: true }
+        );
+        if (!receipt) return res.status(404).json({ message: 'Not found' });
+        return res.json(receipt);
+    } catch (error: any) {
+        return res.status(500).json({ message: 'Internal server error.', error: error.message });
+    }
+}
+
+export async function getReceiptVatRates(req: Request, res: Response) {
+    const { userId } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    return res.json({ vatRates: getVatRates() });
 }

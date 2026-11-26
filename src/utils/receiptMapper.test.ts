@@ -78,3 +78,16 @@ describe("receiptMapper", () => {
     expect(mapped.vatAmount).toBe(193.55);
   });
 });
+
+describe('transaction date normalization', () => {
+  it.each(['25.11.2026', '2026-11-25', '2026-11-25T13:28:00.000Z', new Date('2026-11-25T13:28:00.000Z')])(
+    'accepts %s without changing the receipt day', value => {
+      const mapped = mapReceiptDataToReceiptModel(buildReceipt({ transactionDate: value as string }), 'user-1', '');
+      expect(mapped.transactionDate.toISOString()).toBe('2026-11-25T00:00:00.000Z');
+      if (value instanceof Date) expect(value.getUTCHours()).toBe(13);
+    }
+  );
+  it.each([null, undefined, {}, 123, new Date('invalid')])('handles invalid runtime value %s', value => {
+    expect(() => mapReceiptDataToReceiptModel(buildReceipt({ transactionDate: value as string }), 'user-1', '')).not.toThrow();
+  });
+});

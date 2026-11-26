@@ -1,4 +1,5 @@
 import express from 'express';
+import { getVatRates } from './configs/vatConfig';
 import * as dotenv from 'dotenv';
 import config from './configs/config';
 import appRoutes from './app';
@@ -9,6 +10,7 @@ import { scheduleUserPlanMaintenance } from './schedules/userPlanScheduler';
 dotenv.config();
 
 async function bootstrap() {
+  getVatRates(); // Validate configuration before connecting or accepting requests.
   await connectMongo();
   //scheduleUserPlanMaintenance();
 
