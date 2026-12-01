@@ -58,6 +58,7 @@ export function mapReceiptDataToReceiptModel(
 
   return {
     userId,
+    extractionWarnings: [...(receipt.extractionWarnings ?? []), ...(!parseTransactionDate(receipt.transactionDate) ? ['INVALID_SOURCE_DATE'] : [])],
     businessName: receipt.businessName ?? "Bilinmeyen Şirket",
     businessTaxNo: receipt.businessTaxNo ?? undefined,
     receiptNumber: receipt.receiptNumber ?? "Bilinmiyor",
@@ -88,7 +89,8 @@ function parseTransactionDate(dateStr: unknown): Date | null {
 
   if (dotMatch) {
     const [, day, month, year] = dotMatch;
-    return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    return date.getUTCFullYear() === Number(year) && date.getUTCMonth() === Number(month) - 1 && date.getUTCDate() === Number(day) ? date : null;
   }
 
   const iso = new Date(trimmed);

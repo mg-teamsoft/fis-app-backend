@@ -114,3 +114,21 @@ describe("enrichReceiptData", () => {
     expect(receipt.kdvAmount).toBe(21);
     expect(receipt.transactionType).toBeNull();
  });
+
+// Read failures must never replace an existing workbook with a blank one.
+import { writeReceiptToS3WithMonthlySheets } from './excelWriterWithExcelJs';
+import { getObjectBufferAsU8, uploadBufferToS3 } from './s3Service';
+it.each(['AccessDenied', 'TimeoutError'])('does not overwrite S3 after %s', async name => {
+  jest.mocked(getObjectBufferAsU8).mockRejectedValueOnce(Object.assign(new Error(name), { name }));
+  jest.mocked(uploadBufferToS3).mockClear();
+  const result = await writeReceiptToS3WithMonthlySheets('receipt-status-read-test', 'Test', buildReceipt());
+  expect(result).toMatchObject({ status: 'error', uncertain: false });
+  expect(uploadBufferToS3).not.toHaveBeenCalled();
+});
+it('does not replace a corrupt existing workbook', async () => {
+  jest.mocked(getObjectBufferAsU8).mockResolvedValueOnce(new Uint8Array([1, 2, 3]));
+  jest.mocked(uploadBufferToS3).mockClear();
+  const result = await writeReceiptToS3WithMonthlySheets('receipt-status-read-test', 'Test', buildReceipt());
+  expect(result).toMatchObject({ status: 'error', uncertain: false });
+  expect(uploadBufferToS3).not.toHaveBeenCalled();
+});

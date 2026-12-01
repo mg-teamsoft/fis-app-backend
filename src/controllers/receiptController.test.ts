@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { beforeEach, expect, it, jest } from '@jest/globals';
-jest.mock('../models/ReceiptModel', () => ({ __esModule: true, default: { find: jest.fn(), findOneAndUpdate: jest.fn() } }));
+jest.mock('../models/ReceiptModel', () => ({ __esModule: true, default: { find: jest.fn(), findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
 jest.mock('../utils/jwtUtil', () => ({ JwtUtil: { extractUser: jest.fn() } }));
 jest.mock('../services/s3Service', () => ({ createPresignedGetUrl: jest.fn() }));
 jest.mock('../utils/consumeQuota', () => ({ consumeQuota: jest.fn() }));
@@ -15,6 +15,10 @@ beforeEach(() => {
     (JwtUtil.extractUser as jest.Mock<() => Promise<any>>).mockResolvedValue({ userId: 'owner' });
     (ReceiptModel.find as jest.Mock).mockReturnValue({ sort: jest.fn().mockReturnValue({ select }) });
     select.mockResolvedValue([]);
+    const data = { businessName: 'Market', receiptNumber: 'R1', transactionDate: new Date('2026-11-01'), totalAmount: 221,
+      vatAmount: 21, vatRate: 0, transactionType: 'purchase', paymentType: 'card', exportStatus: 'NOT_EXPORTED',
+      vatBreakdown: [{ vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }] };
+    (ReceiptModel.findOne as jest.Mock).mockResolvedValue({ ...data, toObject: () => data, get: () => new Date('2026-11-02') } as never);
 });
 
 async function list(query: Record<string, any> = {}, accessScope?: any) {
@@ -65,15 +69,15 @@ it('requires authentication', async () => {
 
 it('updates only the owner receipt and totals the dynamic details', async () => {
     const details = [{ vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }];
-    (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ vatBreakdown: details } as never);
+    (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ vatBreakdown: details, toObject: () => ({ vatBreakdown: details }) } as never);
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-    await updateReceiptVat({ params: { id: 'receipt' }, body: { vatBreakdown: details } } as unknown as Request, res as unknown as Response);
-    expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith({ _id: 'receipt', userId: 'owner' },
-        { $set: { vatBreakdown: details, vatAmount: 21, vatRate: 0 } }, { new: true, runValidators: true });
+    await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { vatBreakdown: details } } as unknown as Request, res as unknown as Response);
+    expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: '507f1f77bcf86cd799439011', userId: 'owner', exportStatus: { $ne: 'EXPORTING' } }),
+        { $set: expect.objectContaining({ vatBreakdown: details, vatAmount: 21, vatRate: 0, processingStatus: 'COMPLETED' }) }, { new: true, runValidators: true });
 });
 it('rejects invalid details before updating', async () => {
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
-    await updateReceiptVat({ params: { id: 'receipt' }, body: { vatBreakdown: [{ vatRate: 10, vatAmount: -1 }] } } as unknown as Request, res as unknown as Response);
+    await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { vatBreakdown: [{ vatRate: 10, vatAmount: -1 }] } } as unknown as Request, res as unknown as Response);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
 });
@@ -93,6 +97,41 @@ it('preserves the already-mapped excel/write payload with a Date and VAT breakdo
     expect(result.ok).toBe(true);
     expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ transactionDate: body.transactionDate }),
-        { $set: { ...body, userId: 'owner' } }, expect.anything()
+        { $setOnInsert: expect.objectContaining({ ...body, userId: 'owner', exportStatus: 'NOT_EXPORTED', processingStatus: 'COMPLETED' }) }, expect.anything()
     );
+});
+
+it('does not accept client-supplied lifecycle or ownership fields on creation', async () => {
+    (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ value: { _id: 'existing' }, lastErrorObject: { updatedExisting: true } } as never);
+    await createReceiptInternal({ body: { userId: 'victim', businessName: 'Shop', receiptNumber: '1', transactionDate: '2026-11-01',
+        totalAmount: 120, vatAmount: 20, vatRate: 20, transactionType: 'purchase', paymentType: 'card',
+        exportStatus: 'EXPORTED', processingStatus: 'FAILED', exportAttemptCount: 100, exportError: { errorCode: 'injected' } } } as Request);
+    const write = (ReceiptModel.findOneAndUpdate as jest.Mock).mock.calls[0][1] as any;
+    expect(write.$setOnInsert).toMatchObject({ userId: 'owner', exportStatus: 'NOT_EXPORTED', processingStatus: 'COMPLETED', exportAttemptCount: 0 });
+    expect(write.$setOnInsert.exportError).toBeUndefined();
+    expect(write.$set).toBeUndefined();
+});
+it('returns not found on correction of another user receipt', async () => {
+    (ReceiptModel.findOne as jest.Mock).mockResolvedValue(null as never);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { totalAmount: 120 } } as unknown as Request, res as unknown as Response);
+    expect(ReceiptModel.findOne).toHaveBeenCalledWith({ _id: '507f1f77bcf86cd799439011', userId: 'owner' });
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
+});
+it('does not allow edits during export', async () => {
+    (ReceiptModel.findOne as jest.Mock).mockResolvedValue({ exportStatus: 'EXPORTING' } as never);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { totalAmount: 120 } } as unknown as Request, res as unknown as Response);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
+});
+
+it('filters uncertain last attempts separately from unknown historical exports', async () => {
+    await list({ exportStatus: 'OUTCOME_UNKNOWN' });
+    expect(ReceiptModel.find).toHaveBeenLastCalledWith({ userId: 'owner', exportStatus: 'OUTCOME_UNKNOWN' });
+    await list({ exportStatus: 'UNKNOWN' });
+    expect(ReceiptModel.find).toHaveBeenLastCalledWith({ userId: 'owner', $or: [
+        { exportStatus: 'UNKNOWN' }, { exportStatus: { $exists: false } },
+    ] });
 });

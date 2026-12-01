@@ -12,9 +12,9 @@ import { JobModel } from '../models/JobModel';
 import { ReceiptData } from '../types/receiptTypes';
 
 const receipt: ReceiptData = {
-  businessName: 'Market', businessTaxNo: null, transactionDate: null,
-  receiptNumber: null, products: [], totalAmount: 100, kdvAmount: 10,
-  transactionType: null, paymentType: null,
+  businessName: 'Market', businessTaxNo: null, transactionDate: '01.11.2026',
+  receiptNumber: 'R1', products: [], totalAmount: 110, kdvAmount: 10,
+  transactionType: { type: 'purchase', kdvRate: 10 }, paymentType: 'card',
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const params = { userId: 'user', sourceKey: 'receipt.jpg', mime: 'image/jpeg' };

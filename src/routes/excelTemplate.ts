@@ -1,16 +1,17 @@
 import { Router, Request, Response } from "express";
 import { ReceiptData } from "../types/receiptTypes";
-import { writeReceiptToS3WithMonthlySheets } from "../services/excelWriterWithExcelJs";
+import { exportReceiptBatch } from '../services/receiptExportService';
+import { createReceiptInternal } from '../controllers/receiptController';
+import { mapReceiptDataToReceiptModel } from '../utils/receiptMapper';
 import { validateByUserId } from "../utils/rulesValidator";
 import { auditInterceptor } from "../middleware/auditInterceptor";
 import { JwtUtil } from "../utils/jwtUtil";
-import { saveAndUploadExcel } from "../services/excelWriterService";
 
 const router = Router();
 
 /**
- * POST /excel/template/write
- * Body: { userId: string, receipt: ReceiptData, fullName?: string }
+ * POST /template/write
+ * Body: ReceiptData (owner is taken from authentication)
  */
 router.post("/write", auditInterceptor("TEMPLATE_WRITE"), async (req: Request, res: Response) => {
   try {
@@ -19,7 +20,7 @@ router.post("/write", auditInterceptor("TEMPLATE_WRITE"), async (req: Request, r
 
     if (!userId) {
       res.locals.auditMessage = "Missing userId";
-      return res.status(400).json({ status: "error", message: "Missing userId" });
+      return res.status(401).json({ status: "error", message: "Unauthorized" });
     }
     if (!receipt) {
       res.locals.auditMessage = "Missing receipt";
@@ -42,26 +43,12 @@ router.post("/write", auditInterceptor("TEMPLATE_WRITE"), async (req: Request, r
       });
     }
 
-    // 2) If ok, write to Excel
-    const result = await writeReceiptToS3WithMonthlySheets(userId, fullname, receipt);
-
-    if (!result.filePath) {
-      res.locals.auditMessage = "Workbook generation failed";
-      return res.status(500).json({ status: "error", message: "Workbook generation failed" });
-    }
-
-    const { key, url } = await saveAndUploadExcel({
-      workbook: null,
-      userId: userId,
-      fullName: fullname,
-      localOutDir: "output",   // optional local copy
-      presignTtlSec: 900,
-      useSSE: false,           // set true if bucket policy requires
-    });
-
-    res.locals.auditMessage = result.message;
-    res.locals.auditPayload = { userId, wrote: true, sheet: result.sheet, row: result.row, s3: { key, url, ttlSec: 900 }, };
-    return res.status(result.status === "success" ? 200 : 500).json(result);
+    const saved = await createReceiptInternal(req, { bodyOverride: mapReceiptDataToReceiptModel(receipt, userId, '') });
+    if (!saved.ok) return res.status(saved.status).json(saved.body);
+    const batch = await exportReceiptBatch(userId, fullname, [String(saved.receipt._id)]);
+    const item = batch.results[0];
+    if (item?.status === 'success') return res.json(item);
+    return res.status(batch.status === 'busy' || item?.status === 'skipped' ? 409 : 500).json(batch);
   } catch (err: any) {
     res.locals.auditMessage = err?.message || "Write failed";
     return res.status(500).json({ status: "error", message: res.locals.auditMessage });

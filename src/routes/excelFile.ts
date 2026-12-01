@@ -1,8 +1,8 @@
+import { exportReceiptBatch } from '../services/receiptExportService';
 import { Router, Request, Response } from 'express';
 import { ReceiptData } from '../types/receiptTypes';
 import { auditInterceptor } from '../middleware/auditInterceptor';
 import { JwtUtil } from '../utils/jwtUtil';
-import { writeReceiptToS3WithMonthlySheets } from '../services/excelWriterWithExcelJs';
 import { listUserExcelFiles, presignExcelGetUrl } from '../services/excelWriterService';
 import { mapReceiptDataToReceiptModel, normalizeReceiptDataPayload } from '../utils/receiptMapper';
 import { createReceiptInternal } from '../controllers/receiptController';
@@ -144,9 +144,10 @@ const router = Router();
 router.post('/write',
   auditInterceptor("FILE_WRITE"),
   async (req: Request, res: Response) => {
+    try {
     const { userId, fullname } = await JwtUtil.extractUser(req); const body = req.body as { key?: string; receiptJson?: ReceiptData | string } | undefined;
     if (!userId) {
-      return { ok: false, status: 401, body: { message: 'Unauthorized' } };
+      return res.status(401).json({ message: 'Unauthorized' });
     }
     const sourceKey = body?.key;
     const rawReceipt = body?.receiptJson;
@@ -225,9 +226,11 @@ router.post('/write',
     }
     console.log('Receipt saved to database for user:', userId);
 
-    const result = await writeReceiptToS3WithMonthlySheets(userId, fullname, payload);
-    console.log(`Excel write result for user ${userId}:`, result);
-    return res.status(result.status === 'success' ? 200 : 500).json(result);
+    const batch = await exportReceiptBatch(userId, fullname, [String(createReceiptResult.receipt._id)]);
+    const item = batch.results[0];
+    if (item?.status === 'success') return res.json(item);
+    return res.status(batch.status === 'busy' || item?.status === 'skipped' ? 409 : 500).json(batch);
+    } catch (e: any) { return res.status(500).json({ status: 'error', message: e.message }); }
   });
 
 /**

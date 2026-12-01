@@ -1,3 +1,4 @@
+import { jobStatus } from '../services/receiptStatus';
 // src/routes/job.ts
 import { Router, Request, Response } from "express";
 import { JobModel } from "../models/JobModel";
@@ -39,6 +40,7 @@ const router = Router();
 router.get("/:jobId", async (req: Request, res: Response) => {
   try {
     const { userId: userId, fullname: userName } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
     console.log(`Fetching job ${jobId} for user ${userId}`);
@@ -49,6 +51,7 @@ router.get("/:jobId", async (req: Request, res: Response) => {
     return res.json({
       status: "success",
       job: {
+        ...jobStatus(job),
         jobId: job.jobId,
         userId: job.userId,
         sourceKey: job.sourceKey,
@@ -117,6 +120,7 @@ router.get("/:jobId", async (req: Request, res: Response) => {
 router.get("/", async (req: Request, res: Response) => {
   try {
     const { userId: userId, fullname: userName } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const status = (req.query.status as string | undefined)?.toLowerCase();
     const page = Math.max(1, parseInt((req.query.page as string) || "1", 10));
     const limitRaw = Math.max(1, parseInt((req.query.limit as string) || "20", 10));
@@ -139,6 +143,7 @@ router.get("/", async (req: Request, res: Response) => {
       limit,
       total,
       items: items.map((j) => ({
+        ...jobStatus(j),
         jobId: j.jobId,
         userId: j.userId,
         sourceKey: j.sourceKey,
@@ -195,16 +200,17 @@ router.get("/", async (req: Request, res: Response) => {
 router.get("/:jobId/receipt", async (req: Request, res: Response) => {
   try {
     const { userId: userId, fullname: userName } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
-    const job = await JobModel.findOne({ jobId, userId }, { receipt: 1, status: 1, needsReview: 1 });
+    const job = await JobModel.findOne({ jobId, userId }, { receipt: 1, status: 1, needsReview: 1, processingStatus: 1, processingError: 1, error: 1, finishedAt: 1 });
     if (!job) {
       return res.status(404).json({ status: "error", message: "Job not found" });
     }
     if (!job.receipt) {
-      return res.json({ status: "success", receipt: null, needsReview: job.needsReview ?? null, message: `No receipt yet (status: ${job.status})` });
+      return res.json({ status: "success", ...jobStatus(job), receipt: null, needsReview: job.needsReview ?? null, message: `No receipt yet (status: ${job.status})` });
     }
-    return res.json({ status: "success", receipt: job.receipt, needsReview: job.needsReview ?? null });
+    return res.json({ status: "success", ...jobStatus(job), receipt: job.receipt, needsReview: job.needsReview ?? null });
   } catch (e: any) {
     return res.status(500).json({ status: "error", message: e.message || "Failed to get receipt" });
   }
@@ -235,6 +241,7 @@ router.get("/:jobId/receipt", async (req: Request, res: Response) => {
 router.delete("/:jobId", async (req: Request, res: Response) => {
   try {
     const { userId: userId, fullname: userName } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
     const job = await JobModel.findOneAndDelete({ jobId, userId });

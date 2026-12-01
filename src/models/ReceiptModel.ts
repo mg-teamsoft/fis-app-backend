@@ -1,9 +1,18 @@
 import { Schema, model, Document } from 'mongoose';
 
+import { ProcessingStatus, ExportStatus, ReceiptError, processingStatuses, exportStatuses } from '../services/receiptStatus';
 import { VatDetail } from '../types/receiptTypes';
 
 // TypeScript Interface
 export interface ReceiptModel extends Document {
+  processingStatus?: ProcessingStatus;
+  exportStatus?: ExportStatus;
+  processingError?: ReceiptError | null;
+  exportError?: ReceiptError | null;
+  processedAt?: Date;
+  exportedAt?: Date;
+  exportAttemptCount?: number;
+  extractionWarnings?: string[];
   userId: string;                 // who owns these rules
   businessName: string;
   businessTaxNo?: string;
@@ -21,6 +30,14 @@ export interface ReceiptModel extends Document {
 
 const ReceiptSchema = new Schema<ReceiptModel>(
   {
+    processingStatus: { type: String, enum: processingStatuses },
+    exportStatus: { type: String, enum: exportStatuses },
+    processingError: { type: new Schema({ errorStage: String, errorCode: String, errorMessage: String }, { _id: false }) },
+    exportError: { type: new Schema({ errorStage: String, errorCode: String, errorMessage: String }, { _id: false }) },
+    processedAt: Date,
+    exportedAt: Date,
+    exportAttemptCount: Number,
+    extractionWarnings: [String],
     userId: {
       type: String,
       required: true,
@@ -101,6 +118,7 @@ ReceiptSchema.index(
 // ✅ Additional Search Index for filtering (optional but recommended)
 ReceiptSchema.index({ userId: 1, businessName: 1, receiptNumber: 1, transactionDate: -1 });
 ReceiptSchema.index({ userId: 1, companyName: 1 });
+ReceiptSchema.index({ userId: 1, processingStatus: 1, exportStatus: 1, transactionDate: -1 });
 
 // Create and export model
 const ReceiptModel = model<ReceiptModel>('Receipts', ReceiptSchema);

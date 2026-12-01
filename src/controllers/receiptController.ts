@@ -1,3 +1,6 @@
+import { isValidObjectId } from 'mongoose';
+import { exportReceiptBatch } from '../services/receiptExportService';
+import { processingFields, receiptStatus, processingStatuses, exportStatuses } from '../services/receiptStatus';
 import { getVatRates, vatHeaders } from "../configs/vatConfig";
 import { getVatBreakdown, validateVatBreakdown, vatExcelColumns, vatTotal } from "../utils/vatBreakdown";
 // controllers/receiptController.ts
@@ -42,24 +45,27 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
                 incomingBody?.imageUrl ?? '',
                 incomingBody?.sourceKey
             );
-        const receiptBody = {
-            ...mappedReceipt,
-            userId,
-        };
+        const writableFields = ['businessName', 'businessTaxNo', 'receiptNumber', 'totalAmount', 'vatAmount', 'vatBreakdown', 'vatRate', 'transactionDate', 'transactionType', 'paymentType', 'imageUrl', 'sourceKey', 'extractionWarnings'];
+        const receiptBody: any = { userId };
+        for (const field of writableFields) if (mappedReceipt?.[field] !== undefined) receiptBody[field] = mappedReceipt[field];
 
         // The client may send a receipt-model payload with vatAmount=0 even though
         // the OCR job has a valid kdvAmount. Use the job tied to the image as the
         // authoritative fallback instead of losing VAT during client conversion.
-        if (receiptBody.sourceKey && (!Number.isFinite(Number(receiptBody.vatAmount)) || Number(receiptBody.vatAmount) <= 0)) {
+        if (receiptBody.sourceKey) {
             const sourceJob = await JobModel.findOne(
                 { userId, sourceKey: receiptBody.sourceKey, status: 'done' },
-                { receipt: 1 }
+                { receipt: 1, needsReview: 1 }
             ).lean();
             const jobVatAmount = sourceJob?.receipt
                 ? mapKdvAmountToVatAmount(sourceJob.receipt)
                 : undefined;
 
-            if (jobVatAmount !== undefined && jobVatAmount > 0) {
+            if (sourceJob?.needsReview || sourceJob?.receipt?.extractionWarnings?.length) {
+                receiptBody.extractionWarnings = [...new Set([...(receiptBody.extractionWarnings ?? []),
+                    ...(sourceJob.receipt?.extractionWarnings ?? []), 'SOURCE_REVIEW_REQUIRED'])];
+            }
+            if ((!Number.isFinite(Number(receiptBody.vatAmount)) || Number(receiptBody.vatAmount) <= 0) && jobVatAmount !== undefined && jobVatAmount > 0) {
                 receiptBody.vatAmount = jobVatAmount;
                 if (receiptBody.vatBreakdown === undefined && sourceJob?.receipt) {
                     receiptBody.vatBreakdown = getVatBreakdown(sourceJob.receipt);
@@ -85,7 +91,10 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
 
             if (asString && /^\d{2}\.\d{2}\.\d{4}$/.test(asString)) {
                 const [day, month, year] = asString.split('.');
-                receiptBody.transactionDate = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+                const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+                if (date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day))
+                    return { ok: false, status: 400, body: { message: 'Invalid transactionDate' } };
+                receiptBody.transactionDate = date;
             } else {
                 const normalizedDate = new Date(incomingDate);
                 if (!isNaN(normalizedDate.getTime())) {
@@ -95,6 +104,9 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
             }
         }
 
+        Object.assign(receiptBody, processingFields(receiptBody));
+        receiptBody.exportStatus = 'NOT_EXPORTED';
+        receiptBody.exportAttemptCount = 0;
         const receiptIdentity = {
             businessName: receiptBody.businessName,
             receiptNumber: receiptBody.receiptNumber,
@@ -104,7 +116,7 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
 
         const upsertResult = await ReceiptModel.findOneAndUpdate(
             receiptIdentity,
-            { $set: receiptBody },
+            { $setOnInsert: receiptBody },
             {
                 upsert: true,
                 new: true,
@@ -143,6 +155,7 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
             };
             return { ok: false, status: 409, body: duplicateResponse };
         }
+        if (error.name === 'ValidationError' || error.name === 'CastError') return { ok: false, status: 400, body: { message: error.message } };
         const errorResponse = { message: 'Internal server error. ', error: error.message };
         return { ok: false, status: 500, body: errorResponse };
     }
@@ -153,7 +166,7 @@ export async function createReceipt(req: Request, res: Response) {
     if (!result.ok) {
         return res.status(result.status).json(result.body);
     }
-    return res.status(result.status).json(result.receipt);
+    return res.status(result.status).json({ ...result.receipt.toObject(), ...receiptStatus(result.receipt) });
 }
 
 export async function listReceipts(req: Request, res: Response) {
@@ -193,13 +206,16 @@ export async function listReceipts(req: Request, res: Response) {
             }
         }
 
+        if (!applyStatusFilters(req, res, query)) return;
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('receiptNumber totalAmount imageUrl transactionDate');
+            .select('businessName receiptNumber totalAmount imageUrl transactionDate transactionType paymentType vatRate vatAmount vatBreakdown processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings');
 
-        return res.json(receipts);
+        return res.json(receipts.map(r => ({ ...r.toObject(), ...receiptStatus(r) })));
     } catch (error: any) {
+        if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
+        if (error.code === 11000) return res.status(409).json({ message: 'Receipt already exists' });
         return res.status(500).json({ message: 'Internal server error.', error: error.message });
     }
 }
@@ -258,12 +274,14 @@ export async function listReceiptListItems(req: Request, res: Response) {
             };
         }
 
+        if (!applyStatusFilters(req, res, query)) return;
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount vatBreakdown');
+            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount vatBreakdown transactionType paymentType processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings');
 
         const response: ReceiptDataListItem[] = receipts.map((receipt) => ({
+            ...receiptStatus(receipt),
             id: receipt.id.toString(),
             businessName: receipt.businessName,
             businessTaxNo: receipt.businessTaxNo ?? null,
@@ -279,6 +297,8 @@ export async function listReceiptListItems(req: Request, res: Response) {
 
         return res.json(response);
     } catch (error: any) {
+        if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
+        if (error.code === 11000) return res.status(409).json({ message: 'Receipt already exists' });
         return res.status(500).json({ message: 'Internal server error.', error: error.message });
     }
 }
@@ -290,7 +310,7 @@ export async function getReceiptDetail(req: Request, res: Response) {
 
         const queryUserId = req.accessScope?.customerUserId ?? userId;
         const receiptId = req.params.id ?? req.params.receiptId;
-        if (!receiptId) return res.status(400).json({ message: 'Receipt id is required' });
+        if (!isValidObjectId(receiptId)) return res.status(400).json({ message: 'Invalid receipt id' });
 
         const receipt = await ReceiptModel.findOne({ _id: receiptId, userId: queryUserId });
         if (!receipt) return res.status(404).json({ message: 'Not found', id: receiptId });
@@ -308,8 +328,10 @@ export async function getReceiptDetail(req: Request, res: Response) {
         receipt.imageUrl = signedImageUrl;
         receipt.vatBreakdown = getVatBreakdown(receipt);
 
-        return res.json(receipt);
+        return res.json({ ...receipt.toObject(), ...receiptStatus(receipt) });
     } catch (error: any) {
+        if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
+        if (error.code === 11000) return res.status(409).json({ message: 'Receipt already exists' });
         return res.status(500).json({ message: 'Internal server error.', error: error.message });
     }
 }
@@ -319,16 +341,16 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { year, month } = req.query;
 
-    if (!year || !month) {
+    if (typeof year !== 'string' || !/^\d{4}$/.test(year) || Number(year) < 1000 || typeof month !== 'string' || !/^\d{1,2}$/.test(month) || Number(month) < 1 || Number(month) > 12) {
         return res.status(400).json({ message: 'Missing "year" or "month" in query params' });
     }
 
     // Build date range for the query
-    const startDate = new Date(Number(year), Number(month) - 1, 1); // First day of month
-    const endDate = new Date(Number(year), Number(month), 1);       // First day of next month
+    const startDate = new Date(Date.UTC(Number(year), Number(month) - 1, 1)); // First day of month
+    const endDate = new Date(Date.UTC(Number(year), Number(month), 1));       // First day of next month
 
     try {
-        const receipts = await ReceiptModel.find({
+        let receipts = await ReceiptModel.find({
             userId,
             transactionDate: {
                 $gte: startDate,
@@ -336,6 +358,15 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
             },
         }).sort({ transactionDate: -1 });
 
+        if (receipts.length > 100) return res.status(400).json({ message: 'Use POST /receipts/export with at most 100 receiptIds' });
+        const exportedReceipts: typeof receipts = [];
+        const batch = await exportReceiptBatch(userId, fullname, receipts.map(r => String(r._id)), r => exportedReceipts.push(r));
+        if (batch.status === 'busy') return res.status(409).json(batch);
+        // Build the download from the reserved snapshots, never stale list data.
+        receipts = exportedReceipts;
+        if (!receipts.length) return res.status(409).json(batch);
+        res.setHeader('X-Export-Succeeded', String(receipts.length));
+        res.setHeader('X-Export-Skipped-Or-Failed', String(batch.results.length - receipts.length));
         const rates = getVatRates();
         const headers = vatHeaders(rates);
         const sheetData = receipts.map((r) => ({
@@ -380,26 +411,36 @@ export async function updateReceiptVat(req: Request, res: Response) {
     try {
         const { userId } = await JwtUtil.extractUser(req);
         if (!userId) return res.status(401).json({ message: 'Unauthorized' });
-        let details;
-        try {
-            details = validateVatBreakdown(req.body.vatBreakdown);
-            if (req.body.vatAmount !== undefined &&
-                (typeof req.body.vatAmount !== 'number' || !Number.isFinite(req.body.vatAmount) || req.body.vatAmount < 0)) {
-                throw new Error('vatAmount must be a non-negative number');
-            }
-        } catch (error: any) {
-            return res.status(400).json({ message: error.message });
+        if (!isValidObjectId(req.params.id)) return res.status(400).json({ message: 'Invalid receipt id' });
+        const current = await ReceiptModel.findOne({ _id: req.params.id, userId });
+        if (!current) return res.status(404).json({ message: 'Not found' });
+        if (current.exportStatus === 'EXPORTING') return res.status(409).json({ message: 'Receipt is exporting' });
+        const changes: any = {};
+        for (const key of ['businessName', 'businessTaxNo', 'receiptNumber', 'totalAmount', 'vatAmount', 'vatRate', 'transactionDate', 'transactionType', 'paymentType']) {
+            if (req.body[key] !== undefined) changes[key] = req.body[key];
         }
-        const changes: Record<string, any> = { vatBreakdown: details };
-        if (req.body.vatAmount !== undefined) changes.vatAmount = req.body.vatAmount;
-        else if (details.length) changes.vatAmount = vatTotal(details);
-        if (details.length) changes.vatRate = details.length === 1 ? details[0].vatRate : 0;
+        if (req.body.vatBreakdown !== undefined) {
+            try { changes.vatBreakdown = validateVatBreakdown(req.body.vatBreakdown); }
+            catch (e: any) { return res.status(400).json({ message: e.message }); }
+            if (changes.vatBreakdown.length) {
+                changes.vatAmount ??= vatTotal(changes.vatBreakdown);
+                changes.vatRate = changes.vatBreakdown.length === 1 ? changes.vatBreakdown[0].vatRate : 0;
+            }
+        }
+        if (!Object.keys(changes).length && req.body.acknowledgeReview !== true)
+            return res.status(400).json({ message: 'No editable fields provided' });
+        changes.extractionWarnings = (current.extractionWarnings ?? []).filter(w =>
+            w === 'INVALID_SOURCE_DATE' ? changes.transactionDate === undefined : req.body.acknowledgeReview !== true);
+        Object.assign(changes, processingFields({ ...current.toObject(), ...changes }));
         const receipt = await ReceiptModel.findOneAndUpdate(
-            { _id: req.params.id, userId }, { $set: changes }, { new: true, runValidators: true }
+            { _id: req.params.id, userId, exportStatus: { $ne: 'EXPORTING' }, updatedAt: current.get('updatedAt') },
+            { $set: changes }, { new: true, runValidators: true }
         );
-        if (!receipt) return res.status(404).json({ message: 'Not found' });
-        return res.json(receipt);
+        if (!receipt) return res.status(409).json({ message: 'Receipt changed; reload and retry' });
+        return res.json({ ...receipt.toObject(), ...receiptStatus(receipt) });
     } catch (error: any) {
+        if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
+        if (error.code === 11000) return res.status(409).json({ message: 'Receipt already exists' });
         return res.status(500).json({ message: 'Internal server error.', error: error.message });
     }
 }
@@ -408,4 +449,29 @@ export async function getReceiptVatRates(req: Request, res: Response) {
     const { userId } = await JwtUtil.extractUser(req);
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     return res.json({ vatRates: getVatRates() });
+}
+
+function applyStatusFilters(req: Request, res: Response, query: any): boolean {
+    for (const [field, values] of [['processingStatus', processingStatuses], ['exportStatus', exportStatuses]] as const) {
+        const value = req.query[field];
+        if (value === undefined) continue;
+        if (typeof value !== 'string' || !(values as readonly string[]).includes(value)) {
+            res.status(400).json({ message: `Invalid ${field}` }); return false;
+        }
+        if (field === 'exportStatus' && value === 'UNKNOWN') query.$or = [{ exportStatus: 'UNKNOWN' }, { exportStatus: { $exists: false } }];
+        else query[field] = value;
+    }
+    return true;
+}
+
+export async function bulkExportReceipts(req: Request, res: Response) {
+    try {
+        const { userId, fullname } = await JwtUtil.extractUser(req);
+        if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+        const ids = req.body?.receiptIds;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !isValidObjectId(id)))
+            return res.status(400).json({ message: 'receiptIds must contain 1 to 100 valid receipt IDs' });
+        const result = await exportReceiptBatch(userId, fullname, ids);
+        return res.status(result.status === 'busy' ? 409 : 200).json(result);
+    } catch (e: any) { return res.status(500).json({ message: 'Export failed', error: e.message }); }
 }

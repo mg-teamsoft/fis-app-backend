@@ -178,14 +178,14 @@ export function enrichReceiptData(receipt: ReceiptData): void {
     }
 }
 
-function setHeadersIfNew(ws: ExcelJS.Worksheet): number[] {
+function setHeadersIfNew(ws: ExcelJS.Worksheet, receiptRates: number[] = []): number[] {
     const headerRowIndex = 3;
     const existingSecondHeader = ws.getCell(headerRowIndex, 2).value;
     if (ws.rowCount >= headerRowIndex && existingSecondHeader !== HEADERS[1]) {
         ws.spliceColumns(2, 0, []);
     }
 
-    const rates = workbookVatRates((ws.getRow(headerRowIndex).values as unknown[]).slice(10));
+    const rates = [...new Set([...workbookVatRates((ws.getRow(headerRowIndex).values as unknown[]).slice(10)), ...receiptRates])];
     ws.getRow(headerRowIndex).values = [...HEADERS, ...vatHeaders(rates)];
     ws.getRow(headerRowIndex).font = { bold: true };
     ws.views = [{ state: "frozen", ySplit: headerRowIndex }]; // freeze above data
@@ -239,7 +239,9 @@ export async function writeReceiptToS3WithMonthlySheets(
     filePath?: string;
     sheet?: string;
     row?: number;
+    uncertain?: boolean;
 }> {
+    let uploadStarted = false;
     try {
         const at = new Date();
         const filePath = filePathFor(fullname, userId);
@@ -254,9 +256,8 @@ export async function writeReceiptToS3WithMonthlySheets(
 
             await wb.xlsx.load(toArrayBufferStrict(body));  // <- normalized ArrayBuffer
             loadedExisting = true;
-        } catch (err) {
-            // ignore, will create new
-            console.log("No existing workbook in S3, will create new.");
+        } catch (err: any) {
+            if (err?.name !== 'NoSuchKey' && err?.Code !== 'NoSuchKey') throw err;
         }
 
         const sheetName = sheetNameFor(at);
@@ -273,7 +274,7 @@ export async function writeReceiptToS3WithMonthlySheets(
 
         // Always append as ARRAY in the same column order
         enrichReceiptData(receipt);
-        const rates = setHeadersIfNew(ws);
+        const rates = setHeadersIfNew(ws, (receipt.vatBreakdown ?? []).map(detail => detail.vatRate));
         const newRow = ws.addRow(toRowArray(receipt, rates));
 
         // Style/fit
@@ -283,6 +284,7 @@ export async function writeReceiptToS3WithMonthlySheets(
         await wb.xlsx.writeFile(filePath);
         // Save to buffer and upload back to S3
         const buffer = await wb.xlsx.writeBuffer();
+        uploadStarted = true;
         await uploadBufferToS3({
             key,
             buffer: Buffer.from(buffer),
@@ -324,7 +326,7 @@ export async function writeReceiptToS3WithMonthlySheets(
         const hint = err?.code === "EBUSY" || err?.code === "EPERM"
             ? " (Close the Excel file if it's open and try again.)"
             : "";
-        return { status: "error", message: (err?.message || "Failed to write Excel") + hint };
+        return { status: "error", uncertain: uploadStarted, message: (err?.message || "Failed to write Excel") + hint };
     }
 }
 

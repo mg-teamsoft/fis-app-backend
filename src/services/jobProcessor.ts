@@ -1,3 +1,5 @@
+import { processingFields } from './receiptStatus';
+import { mapReceiptDataToReceiptModel } from '../utils/receiptMapper';
 import { performance } from 'node:perf_hooks';
 import config from '../configs/config';
 import { checkAnomaly } from '../utils/checkAnomaly';
@@ -16,7 +18,7 @@ type BufferJobParams = JobParams & { buffer: Buffer };
 async function startJob(params: JobParams, load: () => Promise<Buffer>) {
   const started = performance.now();
   const jobId = randomUuid();
-  await JobModel.create({ jobId, userId: params.userId, sourceKey: params.sourceKey, status: 'queued' });
+  await JobModel.create({ jobId, userId: params.userId, sourceKey: params.sourceKey, status: 'queued', processingStatus: 'PENDING' });
   queue.add(async () => {
     const timings: Record<string, number> = { queueMs: performance.now() - started };
     let stage = 'processing';
@@ -27,21 +29,22 @@ async function startJob(params: JobParams, load: () => Promise<Buffer>) {
       finally { timings[`${name}Ms`] = performance.now() - stepStarted; }
     }
     try {
-      await JobModel.updateOne({ jobId }, { status: 'processing' });
+      await JobModel.updateOne({ jobId }, { status: 'processing', processingStatus: 'PROCESSING' });
       const buffer = await measure('s3', load);
       const lines = await measure('textract', () => extractTextFromBuffer(buffer));
       const receipt = await measure('openai', () => extractReceiptWithOpenAI(lines, { jobId }));
       stage = 'anomaly';
-      const needsReview = checkAnomaly(receipt);
+      const validation = processingFields(mapReceiptDataToReceiptModel(receipt, params.userId, '', params.sourceKey));
+      const needsReview = checkAnomaly(receipt) || validation.processingStatus !== 'COMPLETED';
       stage = 'persist';
       await JobModel.updateOne({ jobId }, {
-        status: 'done', receipt, needsReview, finishedAt: new Date(),
+        status: 'done', receipt, needsReview, ...validation, processingStatus: needsReview ? 'REVIEW_REQUIRED' : 'COMPLETED', finishedAt: new Date(),
       });
       console.log(JSON.stringify({ event: 'job.completed', jobId, needsReview, ...timings, totalMs: performance.now() - started }));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(JSON.stringify({ event: 'job.failed', jobId, stage, error: message, ...timings, totalMs: performance.now() - started }));
-      await JobModel.updateOne({ jobId }, { status: 'error', error: message, finishedAt: new Date() });
+      await JobModel.updateOne({ jobId }, { status: 'error', processingStatus: 'FAILED', processingError: { errorStage: stage, errorCode: 'PROCESSING_FAILED', errorMessage: message }, error: message, finishedAt: new Date() });
     }
   });
   return { jobId };
