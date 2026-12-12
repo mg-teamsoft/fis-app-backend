@@ -2,6 +2,7 @@
 import mongoose, { Document } from 'mongoose';
 
 export interface UserPlanModel extends Document {
+  receiptCharges?: string[];
   userId: string;
   planKey: string;
   quota: number;           // how many scans are remaining
@@ -12,6 +13,7 @@ export interface UserPlanModel extends Document {
 }
 
 const userPlanSchema = new mongoose.Schema<UserPlanModel>({
+  receiptCharges: { type: [String], default: undefined },
   userId: { type: String, required: true, index: true },
   planKey: { type: String, required: true },
   quota: { type: Number, required: true },

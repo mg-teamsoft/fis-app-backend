@@ -1,3 +1,4 @@
+import { isRetryable, retryDelay } from './jobRetry';
 import { getVatRates, vatHeaders, workbookVatRates } from "../configs/vatConfig";
 import { vatExcelColumns, vatTotal } from "../utils/vatBreakdown";
 // src/services/excelWriter.ts
@@ -240,6 +241,8 @@ export async function writeReceiptToS3WithMonthlySheets(
     sheet?: string;
     row?: number;
     uncertain?: boolean;
+    retryable?: boolean;
+    retryAfterMs?: number;
 }> {
     let uploadStarted = false;
     try {
@@ -326,7 +329,7 @@ export async function writeReceiptToS3WithMonthlySheets(
         const hint = err?.code === "EBUSY" || err?.code === "EPERM"
             ? " (Close the Excel file if it's open and try again.)"
             : "";
-        return { status: "error", uncertain: uploadStarted, message: (err?.message || "Failed to write Excel") + hint };
+        return { status: "error", uncertain: uploadStarted, retryable: !uploadStarted && isRetryable(err), retryAfterMs: retryDelay(1, err), message: (err?.message || "Failed to write Excel") + hint };
     }
 }
 

@@ -17,9 +17,9 @@ export type RuleCheckResult =
 function logRuleDebug(
     ruleName: string,
     status: "applied" | "skipped" | "violated",
-    details: Record<string, unknown>
+    _details: Record<string, unknown>
 ) {
-    console.log(`[rulesValidator] ${ruleName} ${status}`, details);
+    console.log(JSON.stringify({ event: 'receipt.rule_checked', ruleName, status }));
 }
 
 /**
@@ -40,17 +40,6 @@ export function validateReceiptWithRules(
 
     const total = toNumber(receipt.totalAmount);
     const txType = receipt.transactionType?.type?.trim() || "";
-
-    console.log("[rulesValidator] validateReceiptWithRules started", {
-        rules,
-        receipt: {
-            businessName: receipt.businessName,
-            receiptNumber: receipt.receiptNumber,
-            totalAmount: receipt.totalAmount,
-            parsedTotalAmount: total,
-            transactionType: txType,
-        },
-    });
 
     // MIN_AMOUNT_LIMIT
     if (typeof rules.MIN_AMOUNT_LIMIT === "number" && total !== null) {

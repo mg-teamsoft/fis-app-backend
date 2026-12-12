@@ -7,7 +7,7 @@ async function main() {
   const uri = process.env.RECEIPT_STATUS_MIGRATION_URI;
   if (!uri) throw new Error('RECEIPT_STATUS_MIGRATION_URI is required; verify the target environment before using --apply');
   const apply = process.argv.includes('--apply');
-  await mongoose.connect(uri);
+  await mongoose.connect(uri, { autoIndex: false, autoCreate: false });
   let inspected = 0, changed = 0;
   try {
     const cursor = ReceiptModel.collection.find({ $or: [

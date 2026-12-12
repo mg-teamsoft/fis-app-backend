@@ -157,7 +157,7 @@ router.post('/write',
       try {
         payload = JSON.parse(rawReceipt) as ReceiptData;
       } catch (parseErr) {
-        console.error('Failed to parse receiptJson string:', parseErr);
+        console.error('Failed to parse receiptJson string');
         return res.status(400).json({
           status: 'error',
           message: 'Invalid receiptJson payload; expected valid JSON string.',
@@ -218,7 +218,7 @@ router.post('/write',
     });
 
     if (!createReceiptResult.ok) {
-      console.error('Failed to create receipt from /excel/write flow:', createReceiptResult.body);
+      console.error('Failed to create receipt from /excel/write flow:', createReceiptResult.status);
       return res.status(createReceiptResult.status).json({
         status: 'error',
         ...(createReceiptResult.body ?? { message: 'Receipt create failed.' }),
@@ -270,7 +270,7 @@ router.get("/files", auditInterceptor("FILE_LIST"), async (req, res) => {
     const files = await listUserExcelFiles(userId);
     return res.json({ status: "success", files });
   } catch (e: any) {
-    console.error("GET /excel/files error:", e);
+    console.error("GET /excel/files error:", e?.name);
     return res
       .status(500)
       .json({ status: "error", message: e.message || "list failed" });
@@ -330,7 +330,7 @@ router.get("/files/:id/presign", async (req, res) => {
         .status(404)
         .json({ status: "error", message: "file not found" });
     }
-    console.error("GET /excel/files/:id/presign error:", e);
+    console.error("GET /excel/files/:id/presign error:", e?.name);
     return res
       .status(500)
       .json({ status: "error", message: e.message || "presign failed" });

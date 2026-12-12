@@ -84,12 +84,10 @@ router.post('/upload',
 
         // Step 5 – Anomaly check & Cloud Vision fallback
         const lines = await extractTextFromImage(file.path);
-        console.log(lines);
 
         // `lines` = your AWS Textract lines (string[])
         let extractedData = await extractReceiptWithOpenAI(lines, { fileId: file.filename });
         console.log('extractedData from OpenAI Prompt: ');
-        console.log(extractedData);
 
 
         // rows.push([date || '', '', description || '', '', '', '', '', '', '', total || '', '', '', '']);
@@ -97,7 +95,7 @@ router.post('/upload',
         console.log('finished processing file: ', file.filename)
         res.json({ response: extractedData, message: 'SUCCESS' });
       } catch (err) {
-        console.error('OCR failed for one file:', err);
+        console.error('OCR failed for one file:', err instanceof Error ? err.name : 'Error');
         fs.unlink(file.path, () => { });
         res.json({ response: null, message: err });
       }

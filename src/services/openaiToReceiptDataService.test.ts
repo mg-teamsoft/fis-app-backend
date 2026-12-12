@@ -55,3 +55,28 @@ it('corrects the actual reported model failure using the actual supplied OCR tex
   expect(result.businessTaxNo).toBeNull();
   expect(result.extractionWarnings).toContain('vat_total_label_unreadable');
 });
+it('parses a stored provider response without calling OpenAI again', async () => {
+  const stored = JSON.stringify({ firmaAd: 'Market', fisNo: 'R1', kdv: '20,00', tutar: '120,00', kdvOran: 20 });
+  await extractReceiptWithOpenAI([], { rawOutput: stored });
+  expect(create).not.toHaveBeenCalled();
+});
+it('checkpoints raw output before parsing and flags invalid JSON permanently', async () => {
+  create.mockResolvedValue({ output_text: 'invalid JSON' });
+  const checkpoint = jest.fn<(...args: any[]) => Promise<void>>().mockResolvedValue();
+  await expect(extractReceiptWithOpenAI([], { onRawOutput: checkpoint })).rejects.toMatchObject({ code: 'JSON_PARSE_ERROR', permanent: true });
+  expect(checkpoint).toHaveBeenCalledWith('invalid JSON');
+});
+
+import { processingFields } from './receiptStatus';
+import { mapReceiptDataToReceiptModel } from '../utils/receiptMapper';
+it('makes the reported 260 TL single-rate receipt pass shared validation without another model call', async () => {
+  const lines = ['2 Adet X 74,50 TL', 'KEFİR %1 | *149,00', '2 Adet X 55,50 TL', 'SÜT %1 | *111,00',
+    'TOPKDV | *2,57', 'TOPLAM | *260,00', 'EFT POS | *260,00'];
+  const rawOutput = JSON.stringify({ firmaAd: 'Market', firmaVN: '0670092983', fisNo: '00314',
+    tutar: '260,00', kdv: '2,57', kdvOran: null, islemTarihi: '02.12.2026', islemTuru: 'DİĞER', odemeTuru: 'Diğer',
+    vatBreakdown: [{ vatRate: 1, vatAmount: 1.49 }] });
+  const result = await extractReceiptWithOpenAI(lines, { rawOutput });
+  expect(result.vatBreakdown).toEqual([{ vatRate: 1, vatAmount: 2.57 }]);
+  expect(processingFields(mapReceiptDataToReceiptModel(result, 'user', '', 'key'))).toMatchObject({ processingStatus: 'COMPLETED', processingError: null });
+  expect(create).not.toHaveBeenCalled();
+});

@@ -45,12 +45,12 @@ export async function createPresignedGetUrl(key: string, expiresSec = 900) {
   return url;
 }
 
-export async function headObject(key: string) {
-  return s3.send(new HeadObjectCommand({ Bucket: awsConfig.bucket, Key: key }));
+export async function headObject(key: string, signal?: AbortSignal) {
+  return s3.send(new HeadObjectCommand({ Bucket: awsConfig.bucket, Key: key }), { abortSignal: signal });
 }
 
-export async function getObjectBuffer(key: string): Promise<Buffer> {
-  const { Body } = await s3.send(new GetObjectCommand({ Bucket: awsConfig.bucket, Key: key }));
+export async function getObjectBuffer(key: string, ifMatch?: string, signal?: AbortSignal): Promise<Buffer> {
+  const { Body } = await s3.send(new GetObjectCommand({ Bucket: awsConfig.bucket, Key: key, IfMatch: ifMatch }), { abortSignal: signal });
   const stream = Body as Readable;
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(Buffer.from(chunk));

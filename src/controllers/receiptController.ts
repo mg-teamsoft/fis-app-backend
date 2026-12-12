@@ -1,3 +1,4 @@
+import { insertReceipt } from '../services/receiptPersistence';
 import { isValidObjectId } from 'mongoose';
 import { exportReceiptBatch } from '../services/receiptExportService';
 import { processingFields, receiptStatus, processingStatuses, exportStatuses } from '../services/receiptStatus';
@@ -107,24 +108,7 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
         Object.assign(receiptBody, processingFields(receiptBody));
         receiptBody.exportStatus = 'NOT_EXPORTED';
         receiptBody.exportAttemptCount = 0;
-        const receiptIdentity = {
-            businessName: receiptBody.businessName,
-            receiptNumber: receiptBody.receiptNumber,
-            transactionDate: receiptBody.transactionDate,
-            userId,
-        };
-
-        const upsertResult = await ReceiptModel.findOneAndUpdate(
-            receiptIdentity,
-            { $setOnInsert: receiptBody },
-            {
-                upsert: true,
-                new: true,
-                runValidators: true,
-                setDefaultsOnInsert: true,
-                includeResultMetadata: true,
-            }
-        );
+        const upsertResult = await insertReceipt(receiptBody);
 
         const receipt = upsertResult.value;
         const wasExistingReceipt = Boolean(upsertResult.lastErrorObject?.updatedExisting);
@@ -210,7 +194,7 @@ export async function listReceipts(req: Request, res: Response) {
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('businessName receiptNumber totalAmount imageUrl transactionDate transactionType paymentType vatRate vatAmount vatBreakdown processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings');
+            .select('businessName receiptNumber totalAmount imageUrl transactionDate transactionType paymentType vatRate vatAmount vatBreakdown processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings quotaPending');
 
         return res.json(receipts.map(r => ({ ...r.toObject(), ...receiptStatus(r) })));
     } catch (error: any) {
@@ -278,7 +262,7 @@ export async function listReceiptListItems(req: Request, res: Response) {
         const receipts = await ReceiptModel
             .find(query)
             .sort({ transactionDate: -1 })
-            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount vatBreakdown transactionType paymentType processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings');
+            .select('businessName businessTaxNo receiptNumber totalAmount transactionDate vatRate vatAmount vatBreakdown transactionType paymentType processingStatus exportStatus processingError exportError processedAt exportedAt exportAttemptCount extractionWarnings quotaPending');
 
         const response: ReceiptDataListItem[] = receipts.map((receipt) => ({
             ...receiptStatus(receipt),
@@ -322,7 +306,7 @@ export async function getReceiptDetail(req: Request, res: Response) {
                 signedImageUrl = url;
             
             }).catch((error) => {
-                console.error('Error generating presigned URL:', error);
+                console.error('Error generating presigned URL');
             });
         }
         receipt.imageUrl = signedImageUrl;
@@ -401,7 +385,7 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
         );
         res.send(buffer);
     } catch (error: any) {
-        console.error('Error exporting receipts:', error);
+        console.error('Error exporting receipts');
         res.status(500).json({ message: 'Export failed', error: error.message });
     }
 }

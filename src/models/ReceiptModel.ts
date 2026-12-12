@@ -5,6 +5,9 @@ import { VatDetail } from '../types/receiptTypes';
 
 // TypeScript Interface
 export interface ReceiptModel extends Document {
+  sourceJobId?: string;
+  quotaPlanId?: string;
+  quotaPending?: boolean;
   processingStatus?: ProcessingStatus;
   exportStatus?: ExportStatus;
   processingError?: ReceiptError | null;
@@ -30,6 +33,9 @@ export interface ReceiptModel extends Document {
 
 const ReceiptSchema = new Schema<ReceiptModel>(
   {
+    sourceJobId: String,
+    quotaPlanId: String,
+    quotaPending: Boolean,
     processingStatus: { type: String, enum: processingStatuses },
     exportStatus: { type: String, enum: exportStatuses },
     processingError: { type: new Schema({ errorStage: String, errorCode: String, errorMessage: String }, { _id: false }) },
@@ -115,6 +121,7 @@ ReceiptSchema.index(
   { unique: true }
 );
 
+ReceiptSchema.index({ sourceJobId: 1 }, { unique: true, partialFilterExpression: { sourceJobId: { $type: 'string' } } });
 // ✅ Additional Search Index for filtering (optional but recommended)
 ReceiptSchema.index({ userId: 1, businessName: 1, receiptNumber: 1, transactionDate: -1 });
 ReceiptSchema.index({ userId: 1, companyName: 1 });

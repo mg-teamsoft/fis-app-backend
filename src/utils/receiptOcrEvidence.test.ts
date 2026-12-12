@@ -87,3 +87,40 @@ it.each(['FLYING TIGER CITYS', 'ÖRNEK TİC. A.Ş.', 'ABC LTD. ŞTİ.'])(
     expect(result.extractionWarnings).not.toContain('incomplete_business_name');
   }
 );
+
+// Exact item/summary evidence from the reported 260 TL receipt, without identity data.
+const singleRateOcr = [
+  '2 Adet X 74,50 TL', 'ALTINKILIC KEFİR LAKTOZSUZ %1 | *149,00',
+  '2 Adet X 55,50 TL', 'PINAR SÜT DENGE L.SUZ 500 %1 | *111,00',
+  'TOPKDV | *2,57', 'TOPLAM | *260,00', 'EFT POS | *260,00',
+];
+const singleWrong: ReceiptData = { ...wrong, businessName: 'Market', businessTaxNo: null,
+  totalAmount: 260, kdvAmount: 2.57, vatBreakdown: [{ vatRate: 1, vatAmount: 1.49 }] };
+it('repairs the reported single-rate detail from complete printed item evidence', () => {
+  const result = reconcileReceiptOcr(singleWrong, singleRateOcr);
+  expect(result.vatBreakdown).toEqual([{ vatRate: 1, vatAmount: 2.57 }]);
+  expect(result.transactionType?.kdvRate).toBe(1);
+  expect(result.kdvAmount).toBe(2.57);
+  expect(result.extractionWarnings).toBeUndefined();
+  expect(singleWrong.vatBreakdown).toEqual([{ vatRate: 1, vatAmount: 1.49 }]);
+});
+it.each([
+  singleRateOcr.filter(line => !line.startsWith('TOPKDV')),
+  singleRateOcr.filter(line => !line.startsWith('TOPLAM')),
+  singleRateOcr.filter(line => !line.includes('PINAR')),
+  singleRateOcr.map(line => line.replace('PINAR SÜT DENGE L.SUZ 500 %1', 'PINAR SÜT DENGE L.SUZ 500 %10')),
+  singleRateOcr.map(line => line.replace('*2,57', '*3,00')),
+  singleRateOcr.map(line => line.replace('TOPLAM | *260,00', 'TOPLAM | *250,00')),
+  [...singleRateOcr.slice(0, 4), 'İNDİRİM -10,00', ...singleRateOcr.slice(4)],
+])('does not reconcile missing, mixed-rate or contradictory evidence (%#)', (...lines: string[]) => {
+  expect(reconcileReceiptOcr(singleWrong, lines).vatBreakdown).toEqual(singleWrong.vatBreakdown);
+});
+it('does not collapse model multi-rate details based on incomplete OCR rates', () => {
+  const multi = { ...singleWrong, vatBreakdown: [{ vatRate: 1, vatAmount: 1 }, { vatRate: 10, vatAmount: 1.57 }] };
+  expect(reconcileReceiptOcr(multi, singleRateOcr).vatBreakdown).toEqual(multi.vatBreakdown);
+});
+it('preserves existing OCR warnings even when single-rate arithmetic is verified', () => {
+  const result = reconcileReceiptOcr({ ...singleWrong, extractionWarnings: ['user_review_required'] }, singleRateOcr);
+  expect(result.vatBreakdown).toEqual([{ vatRate: 1, vatAmount: 2.57 }]);
+  expect(result.extractionWarnings).toContain('user_review_required');
+});

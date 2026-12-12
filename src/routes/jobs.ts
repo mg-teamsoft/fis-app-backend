@@ -1,3 +1,5 @@
+import { linkedReceipts, publicJobStatus, retryJob } from '../services/jobManagement';
+import { jobMetrics } from '../services/jobObservability';
 import { jobStatus } from '../services/receiptStatus';
 // src/routes/job.ts
 import { Router, Request, Response } from "express";
@@ -5,6 +7,21 @@ import { JobModel } from "../models/JobModel";
 import { JwtUtil } from "../utils/jwtUtil";
 
 const router = Router();
+router.get('/metrics', async (req, res) => {
+  try {
+    const { userId } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    return res.json({ status: 'success', metrics: await jobMetrics(userId) });
+  } catch { return res.status(500).json({ message: 'Failed to read job metrics' }); }
+});
+router.post('/:jobId/retry', async (req, res) => {
+  try {
+    const { userId } = await JwtUtil.extractUser(req);
+    if (!userId) return res.status(401).json({ message: 'Unauthorized' });
+    const result = await retryJob(userId, String(req.params.jobId));
+    return res.status(result.status).json(result.body);
+  } catch { return res.status(500).json({ message: 'Failed to retry job' }); }
+});
 
 /**
  * @swagger
@@ -43,15 +60,15 @@ router.get("/:jobId", async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
-    console.log(`Fetching job ${jobId} for user ${userId}`);
     const job = await JobModel.findOne({ jobId, userId });
     if (!job) {
       return res.status(404).json({ status: "error", message: "Job not found" });
     }
+    const receipts = await linkedReceipts(userId, [job]);
     return res.json({
       status: "success",
       job: {
-        ...jobStatus(job),
+        ...publicJobStatus(job, receipts.get(job.receiptId ?? '')),
         jobId: job.jobId,
         userId: job.userId,
         sourceKey: job.sourceKey,
@@ -122,8 +139,8 @@ router.get("/", async (req: Request, res: Response) => {
     const { userId: userId, fullname: userName } = await JwtUtil.extractUser(req);
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const status = (req.query.status as string | undefined)?.toLowerCase();
-    const page = Math.max(1, parseInt((req.query.page as string) || "1", 10));
-    const limitRaw = Math.max(1, parseInt((req.query.limit as string) || "20", 10));
+    const page = Math.max(1, parseInt((req.query.page as string) || "1", 10) || 1);
+    const limitRaw = Math.max(1, parseInt((req.query.limit as string) || "20", 10) || 20);
     const limit = Math.min(limitRaw, 100);
     const skip = (page - 1) * limit;
 
@@ -137,13 +154,14 @@ router.get("/", async (req: Request, res: Response) => {
       JobModel.countDocuments(query),
     ]);
 
+    const receipts = await linkedReceipts(userId, items);
     return res.json({
       status: "success",
       page,
       limit,
       total,
       items: items.map((j) => ({
-        ...jobStatus(j),
+        ...publicJobStatus(j, receipts.get(j.receiptId ?? '')),
         jobId: j.jobId,
         userId: j.userId,
         sourceKey: j.sourceKey,
@@ -203,14 +221,16 @@ router.get("/:jobId/receipt", async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
-    const job = await JobModel.findOne({ jobId, userId }, { receipt: 1, status: 1, needsReview: 1, processingStatus: 1, processingError: 1, error: 1, finishedAt: 1 });
+    const job = await JobModel.findOne({ jobId, userId });
     if (!job) {
       return res.status(404).json({ status: "error", message: "Job not found" });
     }
+    const receipts = await linkedReceipts(userId, [job]);
+    const summary = publicJobStatus(job, receipts.get(job.receiptId ?? ''));
     if (!job.receipt) {
-      return res.json({ status: "success", ...jobStatus(job), receipt: null, needsReview: job.needsReview ?? null, message: `No receipt yet (status: ${job.status})` });
+      return res.json({ status: "success", ...summary, receipt: null, needsReview: job.needsReview ?? null, message: `No receipt yet (status: ${job.status})` });
     }
-    return res.json({ status: "success", ...jobStatus(job), receipt: job.receipt, needsReview: job.needsReview ?? null });
+    return res.json({ status: "success", ...summary, receipt: job.receipt, needsReview: job.needsReview ?? null });
   } catch (e: any) {
     return res.status(500).json({ status: "error", message: e.message || "Failed to get receipt" });
   }
@@ -244,7 +264,10 @@ router.delete("/:jobId", async (req: Request, res: Response) => {
     if (!userId) return res.status(401).json({ message: 'Unauthorized' });
     const { jobId } = req.params;
 
-    const job = await JobModel.findOneAndDelete({ jobId, userId });
+    // Durable jobs retain their idempotency identity, including terminal jobs.
+    const job = await JobModel.findOneAndDelete({ jobId, userId, clientScanId: { $exists: false }, queueState: { $exists: false } });
+    if (!job && await JobModel.exists({ jobId, userId }))
+      return res.status(409).json({ message: 'Durable jobs cannot be deleted' });
     if (!job) {
       return res.status(404).json({ status: "error", message: "Job not found or not owned by user" });
     }

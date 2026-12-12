@@ -1,6 +1,6 @@
 # MyFişApp fiş durumları ve toplu Excel aktarımı
 
-Bu belge uygulanan backend sözleşmesidir. Endpoint yolları uygulama köküne göredir; hepsi mevcut Bearer kimlik doğrulamasını kullanır. Excel **backend** tarafından ExcelJS ile üretilir ve mevcut kullanıcı çalışma kitabına S3 üzerinde eklenir. Frontend Excel üretmez veya aktarım sonucunu beyan etmez. Hızlı tarama ve otomatik aktarım bu kapsamda değildir.
+Bu belge uygulanan backend sözleşmesidir. Endpoint yolları uygulama köküne göredir; hepsi mevcut Bearer kimlik doğrulamasını kullanır. Excel **backend** tarafından ExcelJS ile üretilir ve mevcut kullanıcı çalışma kitabına S3 üzerinde eklenir. Frontend Excel üretmez veya aktarım sonucunu beyan etmez. Quick Scan V1 hızlı tarama ve otomatik aktarım sözleşmesi bu belgenin son bölümünde tanımlanmıştır.
 
 ## Durumlar ve alanlar
 
@@ -248,7 +248,7 @@ npx ts-node src/scripts/migrateReceiptStatuses.ts --apply
 
 `RECEIPT_STATUS_MIGRATION_URI` zorunludur. İlk komut dry-run sayım yapar, ikinci komut yalnızca eksik durumları ekler. Eski export daima `UNKNOWN`; processing ortak doğrulamaya göre belirlenir, bilinmeyen processedAt `null` olur. Sayaç ve exportedAt uydurulmaz. `updatedAt` ve eski durumlar eşleşmiyorsa değişmiş kayıt atlanır. İdempotenttir; kayıt silmez, finansal verileri değiştirmez. Bu geliştirmede hiçbir ortamda çalıştırılmamıştır; production'da çalıştırılmamalıdır. Aktarım akışına geçmeden migration ve indeks kurulumu staging'de doğrulanmalı, yedek alınmalıdır. Mevcut fiş benzersizlik indeksi korunur; yeni kullanıcı/durum indeksi eklenmiştir. MongoDB kilidi `_id` benzersizliğini kullanır, çok doküman transaction gerektirmez.
 
-S3 ve MongoDB tek transaction paylaşmaz. Process çökmesi `EXPORTING` ve kalıcı kilit bırakabilir; belirsiz upload `OUTCOME_UNKNOWN` ve kilit bırakır. Kilitte otomatik TTL/lease yoktur; yavaş bir worker'ın eski dosyayı sonradan yazması riskini önlemek için otomatik açılmaz. Kurtarma: önce ilgili worker'ın durduğunu ve devam eden S3 isteği olmadığını doğrulayın; S3 sürümleri/fiş kimliği/tarih/tutarlarla çalışma kitabını ve DB'yi mutabık hale getirin; fiş durumunu yalnızca kanıta göre düzeltin, en son `excelexportlocks` koleksiyonundaki kullanıcı `_id` kilidini kaldırın. Aktarım yapılmadığı kanıtlanmadan `NOT_EXPORTED/FAILED` atanmaz. Bu işlem için public endpoint yoktur. Otomatik crash recovery bu kapsamda uygulanmamıştır. Canlı Mongo/S3 üzerinde entegrasyon ve çökme testi bu oturumda çalıştırılmamıştır; birim testleri bağımlılıkları mock eder.
+S3 ve MongoDB tek transaction paylaşmaz. Process çökmesi `EXPORTING` ve kalıcı kilit bırakabilir; belirsiz upload `OUTCOME_UNKNOWN` ve kilit bırakır. Kilitte otomatik TTL/lease yoktur; yavaş bir worker'ın eski dosyayı sonradan yazması riskini önlemek için otomatik açılmaz. Kurtarma: önce ilgili worker'ın durduğunu ve devam eden S3 isteği olmadığını doğrulayın; S3 sürümleri/fiş kimliği/tarih/tutarlarla çalışma kitabını ve DB'yi mutabık hale getirin; fiş durumunu yalnızca kanıta göre düzeltin, en son `excelexportlocks` koleksiyonundaki kullanıcı `_id` kilidini kaldırın. Aktarım yapılmadığı kanıtlanmadan `NOT_EXPORTED/FAILED` atanmaz. Bu işlem için public endpoint yoktur. Excel yazımı için otomatik crash recovery uygulanmaz; aşağıda açıklanan OCR Job kuyruğu lease ile kurtarılır. Canlı Mongo/S3 üzerinde entegrasyon ve çökme testi bu oturumda çalıştırılmamıştır; birim testleri bağımlılıkları mock eder. Quick Scan için ayrıca geçici yerel standalone MongoDB entegrasyon testleri çalıştırılmıştır; S3/Textract/OpenAI çağrıları bu testlerde mock edilir.
 
 ## Frontend değişiklikleri
 
@@ -261,3 +261,9 @@ S3 ve MongoDB tek transaction paylaşmaz. Process çökmesi `EXPORTING` ve kalı
 - Kullanıcı düzeltmesini PATCH ile kaydedin, dönen yeni doğrulama/uygunluğu kullanın. OCR uyarı onayını açık kullanıcı eylemi olarak gönderin.
 - Başarılı dosyayı `filePath` URL'sinden indirin; daha sonra yeniden indirmede mevcut dosya/presign API'sini kullanın.
 - İstemciden export sonucu/status yazmaya çalışmayın. Frontend kodu bu repository'de değiştirilmemiştir.
+
+## Quick Scan V1
+
+Güncel hızlı tarama sözleşmesi, veri modelleri, kuyruk, retry, güvenli index hazırlığı, test sonuçları ve teslimat raporu [QUICK_SCAN_API_CONTRACT.md](QUICK_SCAN_API_CONTRACT.md) dosyasındadır.
+
+QUICK, kaydedilebilir gerçek alanları olan tutarsız/uyarı içeren fişleri `REVIEW_REQUIRED` olarak saklayabilir. Zorunlu kaynak verisi eksikse yapay Receipt oluşturmaz. STANDARD otomatik kayıt/aktarım yapmaz. Kota onayı bekleyen yeni QUICK fişlerde `canExport=false`, `cannotExportReason=QUOTA_PENDING` döner. Otomatik aktarım `UNKNOWN` geçmişi olan fişleri atlar; mevcut manuel UNKNOWN seçimi korunur. Mevcut workbook kilidi ve belirsiz yazımın operasyonel kurtarma kuralları değişmez.

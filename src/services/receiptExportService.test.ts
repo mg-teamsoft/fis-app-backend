@@ -98,3 +98,28 @@ it('does not reserve or write an uncertain last attempt', async () => {
   expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
   expect(writeReceiptToS3WithMonthlySheets).not.toHaveBeenCalled();
 });
+
+it('retains the workbook lock when upload succeeds but status persistence fails', async () => {
+  jest.mocked(ReceiptModel.updateOne).mockRejectedValue(new Error('database unavailable'));
+  await expect(exportReceiptBatch('owner', 'Name', ['one'])).rejects.toThrow('database unavailable');
+  expect(ExcelExportLock.deleteOne).not.toHaveBeenCalled();
+});
+it('a stale worker cannot start another workbook write', async () => {
+  const guard = jest.fn<() => Promise<void>>().mockRejectedValue(new Error('lease lost'));
+  await expect(exportReceiptBatch('owner', 'Name', ['one'], undefined, guard)).rejects.toThrow('lease lost');
+  expect(writeReceiptToS3WithMonthlySheets).not.toHaveBeenCalled();
+});
+it('never automatically exports UNKNOWN historical receipts', async () => {
+  jest.mocked(ReceiptModel.findOne).mockResolvedValue({ ...receipt, exportStatus: 'UNKNOWN' } as any);
+  const batch = await exportReceiptBatch('owner', 'Name', ['one'], undefined, undefined, undefined, true);
+  expect(batch.results[0].code).toBe('EXPORT_UNKNOWN');
+  expect(writeReceiptToS3WithMonthlySheets).not.toHaveBeenCalled();
+});
+it('counts an actual automatic write reservation separately from workbook busy', async () => {
+  const reserved = jest.fn<() => Promise<void>>().mockResolvedValue();
+  await exportReceiptBatch('owner', 'Name', ['one'], undefined, undefined, reserved, true);
+  expect(reserved).toHaveBeenCalledTimes(1);
+  jest.mocked(ExcelExportLock.create).mockRejectedValue({ code: 11000 });
+  await exportReceiptBatch('owner', 'Name', ['two'], undefined, undefined, reserved, true);
+  expect(reserved).toHaveBeenCalledTimes(1);
+});

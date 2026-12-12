@@ -53,9 +53,42 @@ function fragmentedTable(lines: string[], header: number, total: number, explici
   return !exhausted && solutions.size === 1 ? [...solutions.values()][0] : null;
 }
 
+/** Reconcile item-printed VAT only when every gross amount is accounted for. */
+function singleRateItems(lines: string[], total: number | null, explicitVat: number | null): VatDetail | null {
+  if (total === null || !Number.isFinite(total) || total <= 0 || explicitVat === null) return null;
+  const summary = lines.findIndex(line => /^\s*TOP\s*KDV\b/i.test(line));
+  if (summary < 0) return null;
+  const fiscal = lines.slice(0, summary);
+  const printedTotals = lines.flatMap(line => {
+    const match = new RegExp(`^\\s*TOPLAM\\s*[:|*\\s]*(${money})\\s*(?:TL)?\\s*$`, 'i').exec(line);
+    return match ? [amount(match[1])] : [];
+  });
+  if (new Set(printedTotals).size !== 1 || cents(printedTotals[0]) !== cents(total)) return null;
+  const rates = [...new Set(fiscal.flatMap(line => [...line.matchAll(/%\s*(\d{1,3}(?:[.,]\d+)?)/g)]
+    .map(match => Number(match[1].replace(',', '.')))))];
+  if (rates.length !== 1 || rates[0] < 0 || rates[0] > 100) return null;
+  let grossCents = 0, itemCount = 0, started = false;
+  for (const line of fiscal) {
+    const item = new RegExp(`^.+%\\s*(\\d{1,3}(?:[.,]\\d+)?)\\s*(?:\\|\\s*)?\\*?(${money})\\s*(?:TL)?\\s*$`, 'i').exec(line);
+    if (item) {
+      if (Number(item[1].replace(',', '.')) !== rates[0]) return null;
+      grossCents += cents(amount(item[2]));
+      itemCount++;
+      started = true;
+    } else if (started && new RegExp(money).test(line)) {
+      // Quantity/unit-price helpers are not additional purchased gross amounts.
+      const quantity = new RegExp(`^\\s*\\d+(?:[.,]\\d+)?\\s*ADET\\s*[X×]\\s*${money}\\s*(?:TL)?\\s*$`, 'i');
+      if (!quantity.test(line)) return null;
+    }
+  }
+  if (!itemCount || grossCents !== cents(total) ||
+      Math.abs(cents(total * rates[0] / (100 + rates[0])) - cents(explicitVat)) > 1) return null;
+  return { vatRate: rates[0], vatAmount: explicitVat };
+}
+
 /** Only use explicit, internally consistent fiscal evidence, never expected fixture values. */
 export function reconcileReceiptOcr(receipt: ReceiptData, lines: string[]): ReceiptData {
-  const warnings: string[] = [];
+  const warnings: string[] = [...(receipt.extractionWarnings ?? [])];
   const result = { ...receipt };
   const nameTokens = result.businessName?.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/);
@@ -112,6 +145,13 @@ export function reconcileReceiptOcr(receipt: ReceiptData, lines: string[]): Rece
       if (result.transactionType) result.transactionType = { ...result.transactionType, kdvRate: recovered.length === 1 ? recovered[0].vatRate : null };
     } else warnings.push('vat_table_not_verified');
   }
-  if (warnings.length) result.extractionWarnings = warnings;
+  if (header < 0 && new Set((result.vatBreakdown ?? []).map(detail => detail.vatRate)).size <= 1) {
+    const verified = singleRateItems(lines, result.totalAmount, explicitVat);
+    if (verified) {
+      result.vatBreakdown = [verified];
+      if (result.transactionType) result.transactionType = { ...result.transactionType, kdvRate: verified.vatRate };
+    }
+  }
+  if (warnings.length) result.extractionWarnings = [...new Set(warnings)];
   return result;
 }

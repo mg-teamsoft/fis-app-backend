@@ -8,7 +8,6 @@ import { ReceiptData } from '../types/receiptTypes';
  */
 export function checkAnomaly(receipt: ReceiptData): boolean {
   const { kdvAmount, totalAmount } = receipt;
-  console.log('receipt data : ', kdvAmount, totalAmount)
   
   const isTotalMissing = totalAmount === null || totalAmount === 0;
   const isKDVInvalid = kdvAmount === null || kdvAmount === 0;

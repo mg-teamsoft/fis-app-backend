@@ -13,12 +13,12 @@ export async function extractTextFromImage(imagePath: string): Promise<string[]>
   return extractTextFromBuffer(await readFile(imagePath));
 }
 
-export async function extractTextFromBuffer(imageBytes: Uint8Array): Promise<string[]> {
+export async function extractTextFromBuffer(imageBytes: Uint8Array, signal?: AbortSignal): Promise<string[]> {
   const command = new DetectDocumentTextCommand({
     Document: { Bytes: imageBytes },
   });
 
-  const response = await client.send(command);
+  const response = await (signal ? client.send(command, { abortSignal: signal }) : client.send(command));
 
   return reconstructTextractLines(response.Blocks ?? []);
 }

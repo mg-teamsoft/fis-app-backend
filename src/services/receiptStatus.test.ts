@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, jest } from '@jest/globals';
-import { processingFields, receiptStatus, validateReceipt } from './receiptStatus';
+import { processingFields, receiptStatus, validateReceipt, jobStatus } from './receiptStatus';
 
 export const validReceipt = {
   businessName: 'Market', receiptNumber: 'R1', transactionDate: new Date('2026-11-01'),
@@ -53,4 +53,12 @@ it('allows explicitly unknown history only with completed processing and valid V
   expect(receiptStatus({ ...validReceipt, exportStatus: 'UNKNOWN' }).canExport).toBe(true);
   expect(receiptStatus({ ...validReceipt, exportStatus: 'UNKNOWN', processingStatus: 'FAILED' }).canExport).toBe(false);
   expect(receiptStatus({ ...validReceipt, exportStatus: 'UNKNOWN', vatAmount: 19 }).canExport).toBe(false);
+});
+
+it('blocks pending quota even when financial validation passes', () => {
+  expect(receiptStatus({ ...validReceipt, quotaPending: true })).toMatchObject({ canExport: false, cannotExportReason: 'QUOTA_PENDING' });
+});
+it('keeps an export queue error separate from OCR processing errors', () => {
+  expect(jobStatus({ status: 'error', processingStatus: 'COMPLETED', processingError: null, currentStage: 'EXPORT', error: 'Workbook busy' }))
+    .toMatchObject({ processingStatus: 'COMPLETED', processingError: null, queueError: 'Workbook busy' });
 });

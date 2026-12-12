@@ -75,7 +75,7 @@ export function mapReceiptDataToReceiptModel(
 }
 
 // Optional utility to convert date string like "dd.mm.yyyy" or "yyyy-mm-dd"
-function parseTransactionDate(dateStr: unknown): Date | null {
+export function parseTransactionDate(dateStr: unknown): Date | null {
   if (dateStr instanceof Date) {
     if (!Number.isFinite(dateStr.getTime())) return null;
     const date = new Date(dateStr.getTime());

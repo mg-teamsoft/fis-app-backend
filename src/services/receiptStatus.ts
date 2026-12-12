@@ -1,3 +1,4 @@
+import { manualRetryAllowed } from './jobRetry';
 import { getVatBreakdown, validateVatBreakdown, vatTotal } from '../utils/vatBreakdown';
 import { ReceiptData } from '../types/receiptTypes';
 
@@ -49,7 +50,7 @@ export function receiptStatus(r: any) {
   const processingStatus: ProcessingStatus = r.processingStatus ?? (validateReceipt(r) ? 'REVIEW_REQUIRED' : 'COMPLETED');
   const exportStatus: ExportStatus = r.exportStatus ?? 'UNKNOWN';
   const validationError = validateReceipt(r);
-  const cannotExportReason = processingStatus !== 'COMPLETED' ? 'PROCESSING_NOT_COMPLETED'
+  const cannotExportReason = r.quotaPending ? 'QUOTA_PENDING' : processingStatus !== 'COMPLETED' ? 'PROCESSING_NOT_COMPLETED'
     : validationError?.errorCode ?? (!(exportableStatuses as readonly string[]).includes(exportStatus) ? `EXPORT_${exportStatus}` : null);
   return { processingStatus, exportStatus, canExport: cannotExportReason === null, cannotExportReason,
     processingError: r.processingError ?? validationError, exportError: r.exportError ?? null,
@@ -65,5 +66,11 @@ export function receiptToExcelData(r: any): ReceiptData {
 
 export function jobStatus(j: any) {
   const processingStatus = j.processingStatus ?? ({ queued: 'PENDING', processing: 'PROCESSING', error: 'FAILED', done: 'REVIEW_REQUIRED' } as any)[j.status];
-  return { processingStatus, processingError: j.processingError ?? (j.error ? { errorStage: 'PROCESSING', errorCode: 'PROCESSING_FAILED', errorMessage: j.error } : null), processedAt: j.finishedAt ?? null };
+  return { canRetry: manualRetryAllowed(j), analysisAttemptCount: j.analysisAttemptCount ?? 0, exportAttemptCount: j.exportAttemptCount ?? 0,
+    workbookBusyCount: j.workbookBusyCount ?? 0, manualRetryCount: j.manualRetryCount ?? 0, queueErrorCode: j.queueErrorCode ?? null,
+    queueError: j.error ?? null, autoExportResult: j.autoExportResult ?? null, stageHistory: j.stageHistory ?? [], scanMode: j.scanMode ?? 'STANDARD', clientScanId: j.clientScanId ?? null,
+    autoExport: j.autoExport ?? false, queueState: j.queueState ?? null, currentStage: j.currentStage ?? null,
+    attemptCount: j.attemptCount ?? 0, maxAttempts: j.maxAttempts ?? null, nextRetryAt: j.queueState === 'RETRY' ? j.nextRetryAt : null,
+    receiptId: j.receiptId ?? null, duplicateReceipt: j.duplicateReceipt ?? false,
+    processingStatus, processingError: j.processingError ?? (j.error && j.currentStage !== 'EXPORT' ? { errorStage: 'PROCESSING', errorCode: 'PROCESSING_FAILED', errorMessage: j.error } : null), processedAt: j.finishedAt ?? null };
 }

@@ -1,29 +1,32 @@
-/** Process-local FIFO queue. Pending jobs do not survive a process restart. */
-export class JobQueue {
-  private active = 0;
-  private pending: Array<() => Promise<void>> = [];
+import config from '../configs/config';
+import { JobAdmission } from '../models/JobAdmission';
 
-  constructor(private readonly concurrency: number) {
-    if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-      throw new Error('JOB_CONCURRENCY must be a positive safe integer');
-    }
-  }
-
-  add(task: () => Promise<void>): void {
-    this.pending.push(task);
-    this.drain();
-  }
-
-  private drain(): void {
-    while (this.active < this.concurrency && this.pending.length) {
-      const task = this.pending.shift()!;
-      this.active++;
-      void Promise.resolve().then(task).catch(error => {
-        console.error('Job task failed:', error);
-      }).finally(() => {
-        this.active--;
-        this.drain();
-      });
-    }
-  }
+export function validateQueueConfig() {
+  for (const key of ['jobConcurrency', 'jobUserConcurrency', 'jobPollMs', 'jobLeaseMs', 'jobMaxAttempts', 'jobExportMaxAttempts', 'jobMaxBusyWaits', 'jobMaxManualRetries', 'jobMaxPendingPerUser'] as const)
+    if (!Number.isSafeInteger(config[key]) || config[key] < 1) throw new Error(`Invalid ${key}`);
+  if (config.excelUserConcurrency !== 1) throw new Error('EXCEL_USER_CONCURRENCY must be 1 for the shared workbook');
+  if (config.jobLeaseMs < 3 * config.jobPollMs) throw new Error('JOB_LEASE_MS must be at least 3 * JOB_POLL_MS');
+}
+export async function initializeAdmission() {
+  validateQueueConfig();
+  try { await JobAdmission.updateOne({ _id: 'ocr' }, { $setOnInsert: { slots: [], globalLimit: config.jobConcurrency, userLimit: config.jobUserConcurrency } }, { upsert: true }); } catch (e: any) { if (e.code !== 11000) throw e; }
+  const state = await JobAdmission.findById('ocr');
+  if (state?.globalLimit !== config.jobConcurrency || state?.userLimit !== config.jobUserConcurrency)
+    throw new Error('Queue concurrency settings differ from the cluster admission configuration');
+}
+export async function reserveSlot(userId: string, token: string) {
+  const now = new Date();
+  const live = { $filter: { input: { $ifNull: ['$slots', []] }, as: 'slot', cond: { $gt: ['$$slot.expiresAt', now] } } };
+  return JobAdmission.findOneAndUpdate({ _id: 'ocr', $expr: { $and: [
+    { $lt: [{ $size: live }, '$globalLimit'] },
+    { $lt: [{ $size: { $filter: { input: live, as: 'slot', cond: { $eq: ['$$slot.userId', userId] } } } }, '$userLimit'] },
+  ] } }, [{ $set: { lastUser: { $literal: userId }, slots: { $concatArrays: [live,
+    { $literal: [{ token, userId, expiresAt: new Date(Date.now() + config.jobLeaseMs) }] }] } } }], { new: true });
+}
+export async function renewSlot(token: string) {
+  return JobAdmission.updateOne({ _id: 'ocr', slots: { $elemMatch: { token, expiresAt: { $gt: new Date() } } } },
+    { $set: { 'slots.$.expiresAt': new Date(Date.now() + config.jobLeaseMs) } });
+}
+export async function releaseSlot(token: string) {
+  await JobAdmission.updateOne({ _id: 'ocr' }, { $pull: { slots: { token } } });
 }
