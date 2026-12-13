@@ -5,7 +5,6 @@ import jobRoutes from './routes/jobs';
 import cors from "cors";
 import { setupSwagger } from './configs/swagger';
 import excelRoutes from './routes/excelFile';
-import { connectMongo } from './db/mongo';
 import ruleRoutes from "./routes/rules";
 import templateRoutes from "./routes/excelTemplate";
 import authRoutes from "./routes/auth";
@@ -26,7 +25,6 @@ import { healthRouter } from './routes/health';
 import iapRoutes from './routes/iapRoutes';
 import supervisorRoutes from './routes/supervisorRoutes';
 import config from './configs/config';
-import { resumePendingAccountDeletionJobs } from './services/accountDeletionService';
 
 import { openAiRequestTracing } from './utils/openAiTelemetry';
 
@@ -49,16 +47,6 @@ app.use(express.json());
 
 morgan(':method :url :status :res[content-length] - :response-time ms')
 app.use(morgan('combined'));
-
-console.log("Mongo starting...");
-connectMongo().then(() => {
-  resumePendingAccountDeletionJobs().catch((e) => {
-    console.error("Account deletion job resume error:", e);
-  });
-}).catch((e) => {
-  console.error("Mongo connection error:", e);
-  process.exit(1);
-});
 
 // public health check endpoints
 app.use("/health-me", healthRouter);

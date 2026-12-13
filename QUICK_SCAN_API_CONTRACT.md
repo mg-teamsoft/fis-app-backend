@@ -222,6 +222,8 @@ Pozitif tam sayılar gerekir; lease en az poll aralığının üç katı olmalı
 
 Production bağlantısında autoIndex/autoCreate kapalıdır; başlangıç index'leri yalnızca kontrol eder, eksikse HTTP/worker devreye girmez. Başlangıçta legacy Job migration'ı yoktur. Hazırlanan `src/scripts/migrateQuickScan.ts` varsayılan dry-run, hedef için ayrı `QUICK_SCAN_MIGRATION_URI` gerektirir; NODE_ENV=production ile çalışmayı reddeder. URI/credential shell geçmişine veya loga yazılmamalıdır.
 
+Başlangıç yalnızca `index.ts` tarafından yönetilir; `app.ts` import edilirken Mongo bağlantısı veya hesap silme işleri başlatılmaz. Sıra konfigürasyon → Mongo → Receipt model hazırlığı → production indeks kontrolü → worker → HTTP şeklindedir. Bekleyen hesap silme işleri HTTP hazır olduktan sonra devam ettirilir. Başlangıç hatası `backend.startup_failed` JSON olayıyla aşama ve güvenli hata kodunu verir; ham hata/URI loglanmaz. `REQUIRED_INDEX_MISSING` koleksiyon, indeks anahtarı ve unique/partial koşullarını; `INVALID_QUEUE_CONFIG` ayar anahtarını; `QUEUE_ADMISSION_CONFIG_MISMATCH` cluster limit uyuşmazlığını belirtir. Eksik koleksiyon da eksik indeks olarak raporlanır. Bu kontroller indeks oluşturmaz veya mevcut veriyi değiştirmez.
+
 Doğrulanmış boş test/staging hedefinde:
 
 ```bash

@@ -1,25 +1,18 @@
 import express from 'express';
-import { assertQuickScanIndexes } from './services/quickScanIndexes';
 import mongoose from 'mongoose';
-import { startJobWorker, stopJobWorker } from './services/jobProcessor';
-import ReceiptModel from './models/ReceiptModel';
-import { getVatRates } from './configs/vatConfig';
+import { stopJobWorker } from './services/jobProcessor';
+import { prepareBackend, startupFailureDetails } from './services/backendStartup';
+import { resumePendingAccountDeletionJobs } from './services/accountDeletionService';
 import * as dotenv from 'dotenv';
 import config from './configs/config';
 import appRoutes from './app';
-import { connectMongo } from './db/mongo';
 import { apiRateLimiter, authApiRateLimiter } from './middleware/rateLimitMiddleware';
-import { scheduleUserPlanMaintenance } from './schedules/userPlanScheduler';
 
 dotenv.config();
 
+let startupStage = 'BOOTSTRAP';
 async function bootstrap() {
-  getVatRates(); // Validate configuration before connecting or accepting requests.
-  await connectMongo();
-  await ReceiptModel.init();
-  if (process.env.NODE_ENV === 'production') await assertQuickScanIndexes();
-  await startJobWorker();
-  //scheduleUserPlanMaintenance();
+  await prepareBackend(stage => { startupStage = stage; });
 
   const app = express();
   const PORT = config.port;
@@ -28,10 +21,15 @@ async function bootstrap() {
   app.use('/api/auth', authApiRateLimiter);
   app.use('/api', apiRateLimiter, appRoutes);
 
-  const server = app.listen(PORT, () => {
-    console.log(`🔧 Async OCR API running at http://localhost:${PORT}`);
-    console.log(`📚 Swagger UI available at http://localhost:${PORT}/api-docs`);
+  startupStage = 'HTTP_LISTEN';
+  const server = app.listen(PORT);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.once('listening', () => { server.removeListener('error', reject); resolve(); });
   });
+  console.log(`🔧 Async OCR API running at http://localhost:${PORT}`);
+  console.log(`📚 Swagger UI available at http://localhost:${PORT}/api-docs`);
+  startupStage = 'READY';
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
@@ -44,6 +42,17 @@ async function bootstrap() {
   };
   process.on('SIGTERM', () => void shutdown().catch(console.error));
   process.on('SIGINT', () => void shutdown().catch(console.error));
+  // Resume only after configuration, DB indexes, worker and HTTP startup succeed.
+  void resumePendingAccountDeletionJobs().catch(error => {
+    console.error(JSON.stringify(startupFailureDetails('ACCOUNT_DELETION_RESUME', error)));
+  });
 }
 
-bootstrap().catch(async () => { console.error('Backend startup failed; check configuration and required indexes'); await stopJobWorker(); await mongoose.disconnect(); process.exitCode = 1; });
+bootstrap().catch(async error => {
+  process.exitCode = 1;
+  console.error(JSON.stringify(startupFailureDetails(startupStage, error)));
+  try { await stopJobWorker(); }
+  catch (cleanupError) { console.error(JSON.stringify(startupFailureDetails('WORKER_CLEANUP', cleanupError))); }
+  try { await mongoose.disconnect(); }
+  catch (cleanupError) { console.error(JSON.stringify(startupFailureDetails('MONGO_CLEANUP', cleanupError))); }
+});
