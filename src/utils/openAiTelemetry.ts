@@ -34,7 +34,7 @@ export const tracedOpenAiFetch: typeof fetch = async (input, init) => {
 
 type Completion = { id: string; model: string; usage?: unknown; _request_id?: string | null };
 export async function traceOpenAiCall<T extends Completion>(
-  metadata: { api: string; model: string; lines: string[]; prompt: string; jobId?: string; fileId?: string },
+  metadata: { api: string; model: string; lines?: string[]; prompt: string; imageBytes?: number; promptVersion?: string; imageDetail?: string; jobId?: string; fileId?: string },
   create: () => PromiseLike<T>,
 ): Promise<T> {
   const request = openAiRequestContext.getStore() ?? { requestId: randomUUID(), calls: 0 };
@@ -43,10 +43,11 @@ export async function traceOpenAiCall<T extends Completion>(
     requestId: trace.requestId, callId: trace.callId, callNumber: ++request.calls,
     endpoint: request.endpoint ?? null, method: request.method ?? null,
     api: metadata.api, model: metadata.model, jobId: metadata.jobId, fileId: metadata.fileId,
+    promptVersion: metadata.promptVersion, imageBytes: metadata.imageBytes, imageDetail: metadata.imageDetail,
   };
   log('openai.call_started', {
-    ...fields, ocrLines: metadata.lines.length,
-    ocrChars: metadata.lines.join('\n').length,
+    ...fields, ocrLines: metadata.lines?.length ?? 0,
+    ocrChars: metadata.lines?.join('\n').length ?? 0,
     promptChars: metadata.prompt.length,
     promptBytes: Buffer.byteLength(metadata.prompt, 'utf8'),
   });

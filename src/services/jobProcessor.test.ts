@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-jest.mock('./awsTextractService', () => ({ extractTextFromBuffer: jest.fn() }));
+jest.mock('./receiptVisionService', () => ({ extractReceiptFromImage: jest.fn(), RECEIPT_VISION_VERSION: 'vision-v2:gpt-6-luna' }));
 jest.mock('./openaiToReceiptDataService', () => ({ extractReceiptWithOpenAI: jest.fn() }));
 jest.mock('./s3Service', () => ({ getObjectBuffer: jest.fn(), headObject: jest.fn(), uploadBufferToS3: jest.fn() }));
 jest.mock('../models/JobModel', () => ({ JobModel: { create: jest.fn(), countDocuments: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() } }));
@@ -8,7 +8,7 @@ jest.mock('./quickReceiptService', () => ({ saveQuickReceipt: jest.fn(), quickRe
 jest.mock('./receiptExportService', () => ({ exportReceiptBatch: jest.fn() }));
 import { startJobFromKey, processClaimedJob, isRetryable } from './jobProcessor';
 import { getObjectBuffer, headObject } from './s3Service';
-import { extractTextFromBuffer } from './awsTextractService';
+import { extractReceiptFromImage, RECEIPT_VISION_VERSION } from './receiptVisionService';
 import { extractReceiptWithOpenAI } from './openaiToReceiptDataService';
 import { JobModel } from '../models/JobModel';
 import { renewSlot } from './jobQueue';
@@ -29,8 +29,8 @@ beforeEach(() => {
   jest.mocked(renewSlot).mockResolvedValue({ matchedCount: 1 } as any);
   jest.mocked(headObject).mockResolvedValue({ ContentLength: 4, ContentType: 'image/jpeg', ETag: 'etag' } as any);
   jest.mocked(getObjectBuffer).mockResolvedValue(Buffer.from('jpeg'));
-  jest.mocked(extractTextFromBuffer).mockResolvedValue(['TOTAL 110']);
-  jest.mocked(extractReceiptWithOpenAI).mockResolvedValue(receipt);
+
+  jest.mocked(extractReceiptFromImage).mockResolvedValue(receipt);
   jest.mocked(saveQuickReceipt).mockResolvedValue({ receipt: { _id: 'receipt' }, duplicate: false });
   jest.mocked(exportReceiptBatch).mockResolvedValue({ status: 'completed', results: [{ id: 'receipt', status: 'success' }] });
 });
@@ -65,26 +65,25 @@ describe('leased processing', () => {
   });
   it('keeps STANDARD OCR-only behavior', async () => {
     await processClaimedJob(claimed({ scanMode: 'STANDARD' }));
-    expect(extractReceiptWithOpenAI).toHaveBeenCalled();
+    expect(extractReceiptFromImage).toHaveBeenCalled();
     expect(saveQuickReceipt).not.toHaveBeenCalled();
     expect(exportReceiptBatch).not.toHaveBeenCalled();
   });
   it('keeps invalid data in review and never auto-exports it', async () => {
-    jest.mocked(extractReceiptWithOpenAI).mockResolvedValue({ ...receipt, kdvAmount: null });
+    jest.mocked(extractReceiptFromImage).mockResolvedValue({ ...receipt, kdvAmount: null });
     await processClaimedJob(claimed());
     expect(exportReceiptBatch).not.toHaveBeenCalled();
     expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({ queueState: 'DONE', processingStatus: 'REVIEW_REQUIRED' }) }));
   });
-  it('resumes from persisted OCR without rerunning Textract', async () => {
+  it('uses the source image for old jobs with OCR lines but no model checkpoint', async () => {
     await processClaimedJob(claimed({ ocrLines: ['SAVED'] }));
-    expect(headObject).not.toHaveBeenCalled();
-    expect(extractTextFromBuffer).not.toHaveBeenCalled();
-    expect(extractReceiptWithOpenAI).toHaveBeenCalledWith(['SAVED'], expect.anything());
+    expect(headObject).toHaveBeenCalled();
+    expect(extractReceiptFromImage).toHaveBeenCalledWith(Buffer.from('jpeg'), expect.anything());
   });
   it('retries busy exports using the saved parsed receipt', async () => {
     jest.mocked(exportReceiptBatch).mockResolvedValue({ status: 'busy', results: [] });
     await processClaimedJob(claimed({ receipt, needsReview: false, processingStatus: 'COMPLETED' }));
-    expect(extractReceiptWithOpenAI).not.toHaveBeenCalled();
+    expect(extractReceiptFromImage).not.toHaveBeenCalled();
     expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({ queueState: 'RETRY', processingStatus: 'COMPLETED' }) }));
   });
   it('never auto-exports a duplicate physical receipt', async () => {
@@ -120,7 +119,7 @@ it('workbook busy does not spend the analysis retry budget', async () => {
   await processClaimedJob(claimed({ receipt, needsReview: false, processingStatus: 'COMPLETED', attemptCount: 12, analysisAttemptCount: 3, workbookBusyCount: 0 }));
   expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({ queueState: 'RETRY', processingStatus: 'COMPLETED' }) }));
   expect(writes()).toContainEqual({ $set: { workbookBusyCount: 1 } });
-  expect(extractReceiptWithOpenAI).not.toHaveBeenCalled();
+  expect(extractReceiptFromImage).not.toHaveBeenCalled();
 });
 it('workbook busy stops at its own bounded wait count', async () => {
   jest.mocked(exportReceiptBatch).mockResolvedValue({ status: 'busy', results: [] });
@@ -132,7 +131,33 @@ it('does not retry an uncertain write', async () => {
   await processClaimedJob(claimed({ receipt, needsReview: false, processingStatus: 'COMPLETED' }));
   expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({ queueState: 'DONE', processingStatus: 'COMPLETED', retryable: false }) }));
 });
-it('resumes parsing from persisted OpenAI output', async () => {
+it('resumes parsing from a versioned Vision checkpoint without fetching S3', async () => {
+  await processClaimedJob(claimed({ extractionVersion: RECEIPT_VISION_VERSION, openAiOutput: '{"stored":true}' }));
+  expect(headObject).not.toHaveBeenCalled();
+  expect(extractReceiptFromImage).toHaveBeenCalledWith(undefined, expect.objectContaining({ rawOutput: '{"stored":true}', onRawOutput: expect.any(Function) }));
+});
+it('parses old text checkpoints with the legacy parser without a new Vision call', async () => {
+  jest.mocked(extractReceiptWithOpenAI).mockResolvedValue(receipt);
   await processClaimedJob(claimed({ ocrLines: ['saved'], openAiOutput: '{"stored":true}' }));
-  expect(extractReceiptWithOpenAI).toHaveBeenCalledWith(['saved'], expect.objectContaining({ rawOutput: '{"stored":true}', onRawOutput: expect.any(Function) }));
+  expect(extractReceiptWithOpenAI).toHaveBeenCalledWith(['saved'], { rawOutput: '{"stored":true}' });
+  expect(extractReceiptFromImage).not.toHaveBeenCalled();
+  expect(headObject).not.toHaveBeenCalled();
+});
+it('refuses an incompatible checkpoint instead of silently calling or parsing another model', async () => {
+  await processClaimedJob(claimed({ extractionVersion: 'vision-v999:other', openAiOutput: '{}' }));
+  expect(extractReceiptFromImage).not.toHaveBeenCalled();
+  expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({ queueState: 'DEAD', queueErrorCode: 'CHECKPOINT_VERSION' }) }));
+});
+it('fences the raw Vision checkpoint and its version in one write', async () => {
+  jest.mocked(extractReceiptFromImage).mockImplementationOnce(async (_bytes, context) => {
+    await context!.onRawOutput!('{}');
+    return receipt;
+  });
+  await processClaimedJob(claimed());
+  expect(writes()).toContainEqual({ $set: { openAiOutput: '{}', extractionVersion: RECEIPT_VISION_VERSION } });
+});
+it('rejects changed S3 source before Vision is called', async () => {
+  await processClaimedJob(claimed({ imageETag: 'old' }));
+  expect(extractReceiptFromImage).not.toHaveBeenCalled();
+  expect(getObjectBuffer).not.toHaveBeenCalled();
 });

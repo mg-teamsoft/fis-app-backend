@@ -24,6 +24,7 @@ export interface JobDoc extends Document {
   leaseToken?: string;
   receiptId?: string;
   duplicateReceipt?: boolean;
+  extractionVersion?: string;
   openAiOutput?: string;
   ocrLines?: string[];
   imageETag?: string;
@@ -68,6 +69,7 @@ const jobSchema = new Schema<JobDoc>(
     leaseToken: String,
     receiptId: String,
     duplicateReceipt: Boolean,
+    extractionVersion: String,
     openAiOutput: String,
     ocrLines: [String],
     imageETag: String,

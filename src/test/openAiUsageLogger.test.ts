@@ -15,6 +15,11 @@ afterEach(() => {
 });
 
 describe('daily usage logger', () => {
+  it('prices Luna image-inclusive API usage without applying an image multiplier twice', () => {
+    const metrics = usageMetrics('gpt-6-luna', { input_tokens: 5000, output_tokens: 600, input_tokens_details: { cached_tokens: 1000 } });
+    expect(metrics.estimatedCostUsd).toBe(0.00071);
+    expect(metrics.pricingVerifiedOn).toBe('2026-12-12');
+  });
   it('prices both APIs with cached input discounted exactly once', () => {
     const responses = usageMetrics('gpt-4o-mini', { input_tokens: 1000, output_tokens: 200, input_tokens_details: { cached_tokens: 400 } });
     const chat = usageMetrics('gpt-4o-mini', { prompt_tokens: 1000, completion_tokens: 200, prompt_tokens_details: { cached_tokens: 400 } });

@@ -1,28 +1,11 @@
-import { Router } from 'express';
+import { Router, ErrorRequestHandler } from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import config from '../configs/config';
-import runPythonOCR from '../services/tesseractRunner';
-import {
-  parseBusinessName,
-  parseTransactionDate,
-  parseReceiptNumber,
-  parseProducts,
-  parseKdvAmount,
-  parseTotalAmount,
-  parseTransactionType,
-  parsePaymentType,
-  isMatching,
-  normalizeAmounts,
-  extractAmountsFromLines,
-  parseReceiptLines
-} from '../utils/receiptParser'; // Ayrıştırma metodlarını import et
-import { checkAnomaly } from '../utils/checkAnomaly';
-import { extractTextFromImage } from '../services/awsTextractService';
-import { extractReceiptWithOpenAI } from '../services/openaiToReceiptDataService';
+import { extractReceiptFromImage } from '../services/receiptVisionService';
 import { auditInterceptor } from '../middleware/auditInterceptor';
 
-const upload = multer({ dest: config.uploadDir });
+const upload = multer({ dest: config.uploadDir, limits: { fileSize: 10 * 1024 * 1024, files: 10 } });
 const router = Router();
 
 /**
@@ -73,33 +56,29 @@ router.post('/upload',
       return;
     }
 
-    for (const file of files) {
-      console.log('started processing file: ', file.filename);
-
-      try {
-        const rawText = await runPythonOCR(file.path, config.defaultLang);
-        // parse receipt lines offline
-        // console.log('extractedData from offline OCR: ');
-        // let extractedData = parseReceiptLines(rawText);
-
-        // Step 5 – Anomaly check & Cloud Vision fallback
-        const lines = await extractTextFromImage(file.path);
-
-        // `lines` = your AWS Textract lines (string[])
-        let extractedData = await extractReceiptWithOpenAI(lines, { fileId: file.filename });
-        console.log('extractedData from OpenAI Prompt: ');
-
-
-        // rows.push([date || '', '', description || '', '', '', '', '', '', '', total || '', '', '', '']);
-        fs.unlink(file.path, () => { });
-        console.log('finished processing file: ', file.filename)
-        res.json({ response: extractedData, message: 'SUCCESS' });
-      } catch (err) {
-        console.error('OCR failed for one file:', err instanceof Error ? err.name : 'Error');
-        fs.unlink(file.path, () => { });
-        res.json({ response: null, message: err });
+    try {
+      const results = [];
+      // Sequential processing bounds memory and provider concurrency on this legacy path.
+      for (const file of files) {
+        const extractedData = await extractReceiptFromImage(await fs.promises.readFile(file.path), { fileId: file.filename });
+        results.push(extractedData);
       }
+      // Preserve the single-image response; multi-image callers receive all results once.
+      res.json({ response: results[0], ...(results.length > 1 ? { responses: results } : {}), message: 'SUCCESS' });
+    } catch (err) {
+      console.error('Vision extraction failed:', err instanceof Error ? err.name : 'Error');
+      const invalidImage = (err as { code?: string })?.code === 'INVALID_IMAGE';
+      res.status(invalidImage ? 400 : 502).json({ response: null,
+        message: invalidImage ? 'Expected a JPEG/PNG image up to 10 MB' : 'Receipt extraction failed' });
+    } finally {
+      await Promise.all(files.map(file => fs.promises.unlink(file.path).catch(() => undefined)));
     }
   });
+
+const uploadErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
+  if (!(error instanceof multer.MulterError)) return next(error);
+  res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ response: null, message: 'Invalid upload limits', code: error.code });
+};
+router.use(uploadErrorHandler);
 
 export default router;
