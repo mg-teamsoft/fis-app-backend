@@ -14,11 +14,11 @@ describe('OpenAI telemetry', () => {
   it('records Vision metadata without needing OCR text or logging the prompt', async () => {
     const output = jest.spyOn(console, 'log').mockImplementation(() => {});
     await traceOpenAiCall({ api: 'responses', model: 'gpt-6-luna', prompt: 'private vision instructions',
-      imageBytes: 1234, imageDetail: 'high', promptVersion: 'vision-v2' }, async () => ({
+      imageBytes: 1234, imageDetail: 'high', promptVersion: 'vision-v8' }, async () => ({
       id: 'vision-response', model: 'gpt-6-luna', usage: { input_tokens: 5000, output_tokens: 600 },
     }));
     const logs = output.mock.calls.map(([line]) => JSON.parse(String(line)));
-    expect(logs[0]).toMatchObject({ imageBytes: 1234, promptVersion: 'vision-v2', imageDetail: 'high', ocrLines: 0 });
+    expect(logs[0]).toMatchObject({ imageBytes: 1234, promptVersion: 'vision-v8', imageDetail: 'high', ocrLines: 0 });
     expect(JSON.stringify(logs)).not.toContain('private vision instructions');
   });
   it('isolates concurrent requests and counts calls while preserving usage without prompt text', async () => {

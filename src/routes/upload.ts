@@ -3,6 +3,7 @@ import multer from 'multer';
 import fs from 'fs';
 import config from '../configs/config';
 import { extractReceiptFromImage } from '../services/receiptVisionService';
+import { receiptResponse } from '../utils/receiptResponse';
 import { auditInterceptor } from '../middleware/auditInterceptor';
 
 const upload = multer({ dest: config.uploadDir, limits: { fileSize: 10 * 1024 * 1024, files: 10 } });
@@ -61,7 +62,7 @@ router.post('/upload',
       // Sequential processing bounds memory and provider concurrency on this legacy path.
       for (const file of files) {
         const extractedData = await extractReceiptFromImage(await fs.promises.readFile(file.path), { fileId: file.filename });
-        results.push(extractedData);
+        results.push(receiptResponse(extractedData));
       }
       // Preserve the single-image response; multi-image callers receive all results once.
       res.json({ response: results[0], ...(results.length > 1 ? { responses: results } : {}), message: 'SUCCESS' });

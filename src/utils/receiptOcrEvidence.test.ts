@@ -8,6 +8,12 @@ const wrong: ReceiptData = {
   products: [], kdvAmount: 10, totalAmount: 810,
   transactionType: { type: 'DİĞER', kdvRate: null }, paymentType: 'Kredi Kartı',
 };
+it('sanitizes optional VKN without creating or retaining a review warning', () => {
+  const r = reconcileReceiptOcr({ ...wrong, businessName: 'Market',
+    businessTaxNo: '123', extractionWarnings: ['invalid_business_tax_number'] }, []);
+  expect(r.businessTaxNo).toBeNull();
+  expect(r.extractionWarnings).toBeUndefined();
+});
 it('corrects the reported wrong response only when OCR corroborates all table amounts', () => {
   // Manually transcribed OCR fixture, not the actual service output.
   const result = reconcileReceiptOcr(wrong, [
@@ -24,7 +30,7 @@ it('does not invent missing values when OCR lacks the table', () => {
   const result = reconcileReceiptOcr(wrong, ['TOPLAM 810,00']);
   expect(result.vatBreakdown).toEqual(wrong.vatBreakdown);
   expect(result.kdvAmount).toBe(10);
-  expect(result.extractionWarnings).toContain('invalid_business_tax_number');
+  expect(result.extractionWarnings).not.toContain('invalid_business_tax_number');
 });
 it('preserves explicit total but rejects a misaligned or incomplete table', () => {
   const result = reconcileReceiptOcr(wrong, ['TOPKDV 134,24', 'KDV Oranı KDV Dahil Tutar KDV', '10 10,00 10,00']);

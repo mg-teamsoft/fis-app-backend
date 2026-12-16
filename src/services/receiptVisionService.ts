@@ -39,7 +39,7 @@ export async function extractReceiptFromImage(bytes: Uint8Array | undefined, con
       promptVersion: RECEIPT_PROMPT_VERSION, imageDetail: 'high',
     }, () => client().responses.create({
       model: RECEIPT_VISION_MODEL, store: false, service_tier: 'default',
-      reasoning: { effort: 'low' }, max_output_tokens: 4096,
+      reasoning: { effort: 'low' }, max_output_tokens: 8192,
       instructions: prompt,
       input: [{ role: 'user', content: [{ type: 'input_image', detail: 'high',
         image_url: `data:${mime};base64,${Buffer.from(bytes).toString('base64')}` }] }],

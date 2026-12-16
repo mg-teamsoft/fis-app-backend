@@ -68,18 +68,26 @@ it('requires authentication', async () => {
 });
 
 it('updates only the owner receipt and totals the dynamic details', async () => {
-    const details = [{ vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }];
+    const details = [{ vatRate: 10, vatAmount: 10 }, { vatRate: 20, vatAmount: 18.5 }];
     (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ vatBreakdown: details, toObject: () => ({ vatBreakdown: details }) } as never);
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
     await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { vatBreakdown: details } } as unknown as Request, res as unknown as Response);
     expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith(expect.objectContaining({ _id: '507f1f77bcf86cd799439011', userId: 'owner', exportStatus: { $ne: 'EXPORTING' } }),
-        { $set: expect.objectContaining({ vatBreakdown: details, vatAmount: 21, vatRate: 0, processingStatus: 'COMPLETED' }) }, { new: true, runValidators: true });
+        { $set: expect.objectContaining({ vatBreakdown: details, vatAmount: 28.5, processingStatus: 'COMPLETED' }) }, { new: true, runValidators: true });
 });
 it('rejects invalid details before updating', async () => {
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
     await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { vatBreakdown: [{ vatRate: 10, vatAmount: -1 }] } } as unknown as Request, res as unknown as Response);
     expect(res.status).toHaveBeenCalledWith(400);
     expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
+});
+it('allows clearing an invalid optional VKN without putting a valid receipt into review', async () => {
+  (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ toObject: () => ({}) } as never);
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { businessTaxNo: '123' } } as unknown as Request, res as unknown as Response);
+  expect(ReceiptModel.findOneAndUpdate).toHaveBeenCalledWith(expect.anything(), {
+    $set: expect.objectContaining({ processingStatus: 'COMPLETED', processingError: null }),
+  }, { new: true, runValidators: true });
 });
 
 it('preserves the already-mapped excel/write payload with a Date and VAT breakdown', async () => {
@@ -125,6 +133,42 @@ it('does not allow edits during export', async () => {
     await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { totalAmount: 120 } } as unknown as Request, res as unknown as Response);
     expect(res.status).toHaveBeenCalledWith(409);
     expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
+});
+it('keeps duplicate PATCH behavior and exposes only structured conflict details to scoped diagnostics', async () => {
+  (ReceiptModel.findOneAndUpdate as jest.Mock).mockRejectedValue({ code: 11000,
+    keyPattern: { businessName: 1, receiptNumber: 1 }, keyValue: { businessName: 'Market', receiptNumber: 'R1' },
+    message: 'raw driver error is not logged',
+  } as never);
+  const res = { locals: {}, status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { receiptNumber: 'R1' } } as unknown as Request, res as unknown as Response);
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json).toHaveBeenCalledWith({ message: 'Receipt already exists', code: 'RECEIPT_UNIQUE_CONFLICT', conflictingReceiptId: null });
+  expect(res.locals).toMatchObject({ receiptPatchConflict: { code: 11000,
+    keyPattern: { businessName: 1, receiptNumber: 1 }, keyValue: { businessName: 'Market', receiptNumber: 'R1' }, conflictingReceiptId: null } });
+});
+it('accepts unchanged submitted fields and does not rewrite identity or use upsert', async () => {
+  const data = { businessName: 'Market', receiptNumber: 'R1', transactionDate: new Date('2026-11-01'), totalAmount: 221,
+    vatAmount: 21, vatRate: 0, transactionType: 'purchase', paymentType: 'card', exportStatus: 'EXPORTED',
+    vatBreakdown: [{ vatRate: 1, vatAmount: 1 }, { vatRate: 20, vatAmount: 20 }] };
+  (ReceiptModel.findOneAndUpdate as jest.Mock).mockResolvedValue({ ...data, toObject: () => data } as never);
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { ...data,
+    transactionDate: '2026-11-01T00:00:00.000' } } as unknown as Request, res as unknown as Response);
+  const [filter, update, options] = (ReceiptModel.findOneAndUpdate as jest.Mock).mock.calls[0] as any[];
+  expect(filter).toMatchObject({ _id: '507f1f77bcf86cd799439011', userId: 'owner' });
+  expect(update.$set.businessName).toBeUndefined();
+  expect(update.$set.receiptNumber).toBeUndefined();
+  expect(update.$set.transactionDate).toBeUndefined();
+  expect(update.$set.exportStatus).toBeUndefined();
+  expect(options.upsert).toBeUndefined();
+  expect(res.status).not.toHaveBeenCalled();
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ businessName: 'Market', exportStatus: 'EXPORTED' }));
+});
+it('rejects invalid receipt dates before issuing a database update', async () => {
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  await updateReceiptVat({ params: { id: '507f1f77bcf86cd799439011' }, body: { transactionDate: '2026-02-30' } } as unknown as Request, res as unknown as Response);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(ReceiptModel.findOneAndUpdate).not.toHaveBeenCalled();
 });
 
 it('filters uncertain last attempts separately from unknown historical exports', async () => {

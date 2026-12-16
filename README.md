@@ -158,3 +158,7 @@ Ekranlar oran seçeneklerini oturum doğrulamalı `GET /api/receipts/vat-rates` 
 ## Vision Only migration
 
 New scans use `OPENAI_VISION_MODEL` (default `gpt-6-luna`), independently of legacy `OPENAI_MODEL`. The prompt is in `src/prompts/receiptExtractionPrompt.ts`. See [Vision migration and benchmark](VISION_MIGRATION.md) for checkpoint compatibility, validation, evaluation and rollout requirements.
+
+### Temporary receipt PATCH diagnostics
+
+Only `PATCH /api/receipts/:id` emits `receipt.patch.request` and `receipt.patch.response` debug events. They include request/response bodies, receipt ID, the existing HTTP request ID, status and duration. Duplicate-key responses also include structured Mongo `code`, `keyPattern` and `keyValue` when available. Headers are not collected; known secret fields and signed/image URLs are redacted. The business response is unchanged. These temporary logs are enabled by default for the current test; set `RECEIPT_PATCH_DEBUG_LOGS=false` (or `0`) to disable them.

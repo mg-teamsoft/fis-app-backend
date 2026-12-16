@@ -1,6 +1,7 @@
 import { linkedReceipts, publicJobStatus, retryJob } from '../services/jobManagement';
 import { jobMetrics } from '../services/jobObservability';
 import { jobStatus } from '../services/receiptStatus';
+import { receiptResponse } from '../utils/receiptResponse';
 // src/routes/job.ts
 import { Router, Request, Response } from "express";
 import { JobModel } from "../models/JobModel";
@@ -74,7 +75,7 @@ router.get("/:jobId", async (req: Request, res: Response) => {
         sourceKey: job.sourceKey,
         status: job.status,
         needsReview: job.needsReview ?? null,
-        receipt: job.receipt ?? null,
+        receipt: job.receipt ? receiptResponse(job.receipt) : null,
         error: job.error ?? null,
         createdAt: job.createdAt,
         updatedAt: job.updatedAt,
@@ -230,7 +231,7 @@ router.get("/:jobId/receipt", async (req: Request, res: Response) => {
     if (!job.receipt) {
       return res.json({ status: "success", ...summary, receipt: null, needsReview: job.needsReview ?? null, message: `No receipt yet (status: ${job.status})` });
     }
-    return res.json({ status: "success", ...summary, receipt: job.receipt, needsReview: job.needsReview ?? null });
+    return res.json({ status: "success", ...summary, receipt: receiptResponse(job.receipt), needsReview: job.needsReview ?? null });
   } catch (e: any) {
     return res.status(500).json({ status: "error", message: e.message || "Failed to get receipt" });
   }

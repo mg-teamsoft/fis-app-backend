@@ -5,6 +5,7 @@ import OpenAI from "openai";
 import { traceOpenAiCall, tracedOpenAiFetch } from "../utils/openAiTelemetry";
 import { ReceiptData } from "../types/receiptTypes";
 import { parseCurrency, parsePercent } from "../utils/parserHelpers";
+import { withCalculatedVatRate } from '../utils/calculatedVatRate';
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, fetch: tracedOpenAiFetch });
 const openAiModel = process.env.OPENAI_MODEL || "gpt-4o-mini";
@@ -65,5 +66,5 @@ export async function extractReceiptWithOpenAI(lines: string[], context: { jobId
     paymentType: toNullableString(ai.odemeTuru),
   };
   const reconciled = reconcileReceiptOcr(result, lines);
-  return reconciled;
+  return withCalculatedVatRate(reconciled);
 }

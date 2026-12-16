@@ -75,7 +75,7 @@ const jobSchema = new Schema<JobDoc>(
     imageETag: String,
     stageHistory: [{ _id: false, stage: String, at: Date, attempt: Number }],
     autoExportResult: Schema.Types.Mixed,
-    processingStatus: { type: String, enum: ['PENDING', 'PROCESSING', 'COMPLETED', 'REVIEW_REQUIRED', 'FAILED'] },
+    processingStatus: { type: String, enum: ['PENDING', 'PROCESSING', 'COMPLETED', 'REVIEW_REQUIRED', 'FAILED', 'REJECTED'] },
     processingError: { type: Schema.Types.Mixed },
     jobId: { type: String, required: true, unique: true },
     userId: { type: String, required: true },

@@ -15,6 +15,8 @@ import { createPresignedGetUrl } from '../services/s3Service';
 import { consumeQuota } from '../utils/consumeQuota';
 import { mapKdvAmountToVatAmount, mapReceiptDataToReceiptModel } from '../utils/receiptMapper';
 import { JobModel } from '../models/JobModel';
+import { blockingExtractionWarnings, optionalBusinessTaxNo } from '../utils/receiptValidationPolicy';
+import { omitUnchangedReceiptFields, receiptEditDate } from '../utils/receiptPatch';
 
 type CreateReceiptOptions = {
     bodyOverride?: Record<string, any>;
@@ -49,6 +51,7 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
         const writableFields = ['businessName', 'businessTaxNo', 'receiptNumber', 'totalAmount', 'vatAmount', 'vatBreakdown', 'vatRate', 'transactionDate', 'transactionType', 'paymentType', 'imageUrl', 'sourceKey', 'extractionWarnings'];
         const receiptBody: any = { userId };
         for (const field of writableFields) if (mappedReceipt?.[field] !== undefined) receiptBody[field] = mappedReceipt[field];
+        if (receiptBody.businessTaxNo !== undefined) receiptBody.businessTaxNo = optionalBusinessTaxNo(receiptBody.businessTaxNo);
 
         // The client may send a receipt-model payload with vatAmount=0 even though
         // the OCR job has a valid kdvAmount. Use the job tied to the image as the
@@ -62,9 +65,10 @@ export async function createReceiptInternal(req: Request, options?: CreateReceip
                 ? mapKdvAmountToVatAmount(sourceJob.receipt)
                 : undefined;
 
-            if (sourceJob?.needsReview || sourceJob?.receipt?.extractionWarnings?.length) {
+            const sourceWarnings = blockingExtractionWarnings(sourceJob?.receipt?.extractionWarnings);
+            if (sourceJob?.needsReview || sourceWarnings.length) {
                 receiptBody.extractionWarnings = [...new Set([...(receiptBody.extractionWarnings ?? []),
-                    ...(sourceJob.receipt?.extractionWarnings ?? []), 'SOURCE_REVIEW_REQUIRED'])];
+                    ...sourceWarnings, 'SOURCE_REVIEW_REQUIRED'])];
             }
             if ((!Number.isFinite(Number(receiptBody.vatAmount)) || Number(receiptBody.vatAmount) <= 0) && jobVatAmount !== undefined && jobVatAmount > 0) {
                 receiptBody.vatAmount = jobVatAmount;
@@ -392,6 +396,7 @@ export async function exportReceiptsToExcel(req: Request, res: Response) {
 
 /** Edit VAT details without charging receipt creation quota. */
 export async function updateReceiptVat(req: Request, res: Response) {
+    let attemptedIdentity: Record<string, any> | undefined;
     try {
         const { userId } = await JwtUtil.extractUser(req);
         if (!userId) return res.status(401).json({ message: 'Unauthorized' });
@@ -399,23 +404,45 @@ export async function updateReceiptVat(req: Request, res: Response) {
         const current = await ReceiptModel.findOne({ _id: req.params.id, userId });
         if (!current) return res.status(404).json({ message: 'Not found' });
         if (current.exportStatus === 'EXPORTING') return res.status(409).json({ message: 'Receipt is exporting' });
+        const body = req.body ?? {};
+        const stored = current.toObject();
         const changes: any = {};
         for (const key of ['businessName', 'businessTaxNo', 'receiptNumber', 'totalAmount', 'vatAmount', 'vatRate', 'transactionDate', 'transactionType', 'paymentType']) {
-            if (req.body[key] !== undefined) changes[key] = req.body[key];
+            if (body[key] !== undefined) changes[key] = typeof body[key] === 'string' ? body[key].trim() : body[key];
         }
-        if (req.body.vatBreakdown !== undefined) {
-            try { changes.vatBreakdown = validateVatBreakdown(req.body.vatBreakdown); }
+        if (changes.businessTaxNo !== undefined) changes.businessTaxNo = optionalBusinessTaxNo(changes.businessTaxNo);
+        const dateConfirmed = changes.transactionDate !== undefined;
+        if (dateConfirmed) {
+            const date = receiptEditDate(changes.transactionDate);
+            if (!date) return res.status(400).json({ message: 'Invalid transactionDate' });
+            changes.transactionDate = date;
+        }
+        if (body.vatBreakdown !== undefined) {
+            try { changes.vatBreakdown = validateVatBreakdown(body.vatBreakdown); }
             catch (e: any) { return res.status(400).json({ message: e.message }); }
             if (changes.vatBreakdown.length) {
                 changes.vatAmount ??= vatTotal(changes.vatBreakdown);
                 changes.vatRate = changes.vatBreakdown.length === 1 ? changes.vatBreakdown[0].vatRate : 0;
             }
         }
-        if (!Object.keys(changes).length && req.body.acknowledgeReview !== true)
+        if (!Object.keys(changes).length && body.acknowledgeReview !== true)
             return res.status(400).json({ message: 'No editable fields provided' });
+        // Saving editable receipt fields confirms the manual review, including an
+        // unchanged form. Clients may explicitly preserve warnings for draft edits.
+        const reviewConfirmed = body.acknowledgeReview === true ||
+            (Object.keys(changes).length > 0 && body.acknowledgeReview !== false);
+        // A known field with an unchanged value is a valid, repeatable PATCH.
+        omitUnchangedReceiptFields(changes, stored);
+        attemptedIdentity = { userId, businessName: changes.businessName ?? stored.businessName,
+            receiptNumber: changes.receiptNumber ?? stored.receiptNumber,
+            transactionDate: changes.transactionDate ?? stored.transactionDate };
+        if (res.locals) res.locals.receiptPatchUpdate = {
+            storedIdentity: { userId, businessName: stored.businessName, receiptNumber: stored.receiptNumber, transactionDate: stored.transactionDate },
+            attemptedIdentity, changedFields: Object.keys(changes),
+        };
         changes.extractionWarnings = (current.extractionWarnings ?? []).filter(w =>
-            w === 'INVALID_SOURCE_DATE' ? changes.transactionDate === undefined : req.body.acknowledgeReview !== true);
-        Object.assign(changes, processingFields({ ...current.toObject(), ...changes }));
+            w === 'INVALID_SOURCE_DATE' ? !dateConfirmed : !reviewConfirmed);
+        Object.assign(changes, processingFields({ ...stored, ...changes }));
         const receipt = await ReceiptModel.findOneAndUpdate(
             { _id: req.params.id, userId, exportStatus: { $ne: 'EXPORTING' }, updatedAt: current.get('updatedAt') },
             { $set: changes }, { new: true, runValidators: true }
@@ -424,7 +451,20 @@ export async function updateReceiptVat(req: Request, res: Response) {
         return res.json({ ...receipt.toObject(), ...receiptStatus(receipt) });
     } catch (error: any) {
         if (error.name === 'ValidationError' || error.name === 'CastError') return res.status(400).json({ message: error.message });
-        if (error.code === 11000) return res.status(409).json({ message: 'Receipt already exists' });
+        if (error.code === 11000) {
+            let conflictingReceiptId: string | null = null;
+            if (attemptedIdentity) {
+                try {
+                    const conflict = await ReceiptModel.findOne({ ...attemptedIdentity, _id: { $ne: req.params.id } }, { _id: 1 });
+                    if (conflict?._id) conflictingReceiptId = String(conflict._id);
+                } catch { /* Diagnostics must not mask the original database conflict. */ }
+            }
+            if (res.locals) res.locals.receiptPatchConflict = {
+                code: error.code, keyPattern: error.keyPattern, keyValue: error.keyValue, conflictingReceiptId,
+            };
+            return res.status(409).json({ message: 'Receipt already exists',
+                code: conflictingReceiptId ? 'RECEIPT_IDENTITY_CONFLICT' : 'RECEIPT_UNIQUE_CONFLICT', conflictingReceiptId });
+        }
         return res.status(500).json({ message: 'Internal server error.', error: error.message });
     }
 }

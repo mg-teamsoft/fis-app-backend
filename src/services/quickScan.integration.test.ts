@@ -12,7 +12,7 @@ jest.mock('./s3Service', () => ({
   headObject: jest.fn(async () => ({ ContentLength: 4, ContentType: 'image/jpeg', ETag: 'etag' })),
   getObjectBuffer: jest.fn(async () => Buffer.from('jpeg')),
 }));
-jest.mock('./receiptVisionService', () => ({ RECEIPT_VISION_VERSION: 'vision-v2:gpt-6-luna', extractReceiptFromImage: jest.fn(async (_lines: unknown, context: any) => ({
+jest.mock('./receiptVisionService', () => ({ RECEIPT_VISION_VERSION: 'vision-v8:gpt-6-luna', extractReceiptFromImage: jest.fn(async (_lines: unknown, context: any) => ({
   businessName: 'Market', receiptNumber: context.jobId, totalAmount: 120, kdvAmount: 20,
   transactionDate: '01.11.2026', transactionType: { type: 'purchase', kdvRate: 20 }, paymentType: 'card', products: [],
 })) }));

@@ -125,13 +125,23 @@ export async function processClaimedJob(job: JobDoc) {
           rawOutput: job.openAiOutput,
           onRawOutput: output => write({ openAiOutput: output, extractionVersion: RECEIPT_VISION_VERSION }) });
       }
-      await at('MAPPING_VALIDATION');
-      const validation = processingFields(mapReceiptDataToReceiptModel(receipt, job.userId, '', job.sourceKey));
-      // QUICK accepts valid zero-rate receipts; STANDARD retains its anomaly policy.
-      const missingQuickData = job.scanMode === 'QUICK' && !quickReceiptBody({ receipt, userId: job.userId, sourceKey: job.sourceKey });
-      if (missingQuickData && !validation.processingError) Object.assign(validation, { processingError: { errorStage: 'VALIDATION', errorCode: 'REQUIRED_FIELD', errorMessage: 'Required source data is missing; no receipt was fabricated' } });
-      const needsReview = missingQuickData || validation.processingStatus !== 'COMPLETED' || (job.scanMode !== 'QUICK' && checkAnomaly(receipt));
-      await write({ receipt, needsReview, ...validation, processingStatus: needsReview ? 'REVIEW_REQUIRED' : 'COMPLETED' });
+      if (receipt.documentType === 'information_slip') {
+        await write({ receipt });
+      } else {
+        await at('MAPPING_VALIDATION');
+        const validation = processingFields(mapReceiptDataToReceiptModel(receipt, job.userId, '', job.sourceKey));
+        // QUICK accepts valid zero-rate receipts; STANDARD retains its anomaly policy.
+        const missingQuickData = job.scanMode === 'QUICK' && !quickReceiptBody({ receipt, userId: job.userId, sourceKey: job.sourceKey });
+        if (missingQuickData && !validation.processingError) Object.assign(validation, { processingError: { errorStage: 'VALIDATION', errorCode: 'REQUIRED_FIELD', errorMessage: 'Required source data is missing; no receipt was fabricated' } });
+        const needsReview = missingQuickData || validation.processingStatus !== 'COMPLETED' || (job.scanMode !== 'QUICK' && checkAnomaly(receipt));
+        await write({ receipt, needsReview, ...validation, processingStatus: needsReview ? 'REVIEW_REQUIRED' : 'COMPLETED' });
+      }
+    }
+    if (job.receipt?.documentType === 'information_slip') {
+      await write({ needsReview: false, processingStatus: 'REJECTED', processingError: null,
+        retryable: false, queueErrorCode: null, durationMs: Date.now() - started, queueState: 'DONE',
+        currentStage: 'COMPLETED', status: 'done', finishedAt: new Date(), error: null }, true);
+      return;
     }
     if (job.scanMode === 'QUICK') {
       await at('RECEIPT');

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-jest.mock('./receiptVisionService', () => ({ extractReceiptFromImage: jest.fn(), RECEIPT_VISION_VERSION: 'vision-v2:gpt-6-luna' }));
+jest.mock('./receiptVisionService', () => ({ extractReceiptFromImage: jest.fn(), RECEIPT_VISION_VERSION: 'vision-v8:gpt-6-luna' }));
 jest.mock('./openaiToReceiptDataService', () => ({ extractReceiptWithOpenAI: jest.fn() }));
 jest.mock('./s3Service', () => ({ getObjectBuffer: jest.fn(), headObject: jest.fn(), uploadBufferToS3: jest.fn() }));
 jest.mock('../models/JobModel', () => ({ JobModel: { create: jest.fn(), countDocuments: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() } }));
@@ -14,6 +14,7 @@ import { JobModel } from '../models/JobModel';
 import { renewSlot } from './jobQueue';
 import { saveQuickReceipt, quickReceiptBody } from './quickReceiptService';
 import { exportReceiptBatch } from './receiptExportService';
+import { mapVisionReceipt } from './receiptVisionSchema';
 const receipt: any = {
   businessName: 'Market', businessTaxNo: null, transactionDate: '01.11.2026',
   receiptNumber: 'R1', products: [], totalAmount: 110, kdvAmount: 10,
@@ -57,6 +58,38 @@ describe('durable job intake', () => {
   });
 });
 describe('leased processing', () => {
+  it('completes and auto-exports the verified discounted single-rate QUICK receipt without review', async () => {
+    const parsed = mapVisionReceipt({ documentType: 'receipt', firmaAd: 'Kozmetik mağazası', firmaVN: '6300386157',
+      fisNo: '0006', islemTarihi: '03.12.2026', tutar: 1516.79, kdv: 252.8, islemTuru: 'ALIŞVERİŞ', odemeTuru: 'Kredi Kartı',
+      vatRows: [], itemRowsComplete: false, printedVatRates: [20], vatRatesComplete: true, extractionWarnings: ['vat_evidence_incomplete'],
+    });
+    jest.mocked(extractReceiptFromImage).mockResolvedValue(parsed);
+    await processClaimedJob(claimed());
+    expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({
+      processingStatus: 'COMPLETED', needsReview: false, processingError: null,
+    }) }));
+    expect(saveQuickReceipt).toHaveBeenCalledTimes(1);
+    expect(exportReceiptBatch).toHaveBeenCalledTimes(1);
+  });
+  it.each(['QUICK', 'STANDARD'])('rejects information slips in %s without review, receipt creation, quota debit or export', async scanMode => {
+    jest.mocked(extractReceiptFromImage).mockResolvedValue({ ...receipt, documentType: 'information_slip' });
+    await processClaimedJob(claimed({ scanMode }));
+    expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({
+      queueState: 'DONE', status: 'done', processingStatus: 'REJECTED', needsReview: false,
+      processingError: null, retryable: false,
+    }) }));
+    expect(quickReceiptBody).not.toHaveBeenCalled();
+    expect(saveQuickReceipt).not.toHaveBeenCalled();
+    expect(exportReceiptBatch).not.toHaveBeenCalled();
+  });
+  it('keeps the information-slip rejection on recovery from a saved classification', async () => {
+    await processClaimedJob(claimed({ receipt: { ...receipt, documentType: 'information_slip' } }));
+    expect(extractReceiptFromImage).not.toHaveBeenCalled();
+    expect(saveQuickReceipt).not.toHaveBeenCalled();
+    expect(writes()).toContainEqual(expect.objectContaining({ $set: expect.objectContaining({
+      processingStatus: 'REJECTED', needsReview: false, queueState: 'DONE',
+    }) }));
+  });
   it('validates, saves and auto-exports a QUICK scan', async () => {
     await processClaimedJob(claimed());
     expect(saveQuickReceipt).toHaveBeenCalledTimes(1);

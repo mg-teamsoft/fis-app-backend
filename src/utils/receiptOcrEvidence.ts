@@ -1,5 +1,6 @@
 import { ReceiptData, VatDetail } from '../types/receiptTypes';
 import { vatTotal } from './vatBreakdown';
+import { blockingExtractionWarnings, optionalBusinessTaxNo } from './receiptValidationPolicy';
 
 const money = '(?:\\d{1,3}(?:\\.\\d{3})+|\\d+)[,.]\\d{2}';
 function amount(text: string): number {
@@ -88,7 +89,7 @@ function singleRateItems(lines: string[], total: number | null, explicitVat: num
 
 /** Only use explicit, internally consistent fiscal evidence, never expected fixture values. */
 export function reconcileReceiptOcr(receipt: ReceiptData, lines: string[]): ReceiptData {
-  const warnings: string[] = [...(receipt.extractionWarnings ?? [])];
+  const warnings = blockingExtractionWarnings(receipt.extractionWarnings);
   const result = { ...receipt };
   const nameTokens = result.businessName?.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/);
@@ -97,11 +98,7 @@ export function reconcileReceiptOcr(receipt: ReceiptData, lines: string[]): Rece
     result.businessName = null;
     warnings.push('incomplete_business_name');
   }
-  const taxNo = result.businessTaxNo;
-  if (taxNo !== null && !/^\d{10,11}$/.test(taxNo)) {
-    result.businessTaxNo = null;
-    warnings.push('invalid_business_tax_number');
-  }
+  result.businessTaxNo = optionalBusinessTaxNo(result.businessTaxNo);
   const totals = lines.flatMap(line => {
     const match = new RegExp(`^\\s*TOP\\s*KDV\\s*[:|*\\s]*(${money})\\s*(?:TL)?\\s*$`, 'i').exec(line);
     return match ? [amount(match[1])] : [];
@@ -153,5 +150,6 @@ export function reconcileReceiptOcr(receipt: ReceiptData, lines: string[]): Rece
     }
   }
   if (warnings.length) result.extractionWarnings = [...new Set(warnings)];
+  else delete result.extractionWarnings;
   return result;
 }
