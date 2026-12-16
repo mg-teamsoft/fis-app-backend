@@ -15,6 +15,8 @@ export interface VatDetail {
 }
 
 export interface ReceiptData {
+    documentType?: 'receipt' | 'information_slip' | 'not_receipt' | 'multiple_receipts' | 'unknown';
+    vatRateSource?: 'extracted' | 'calculated' | 'multiple' | 'unknown';
     extractionWarnings?: string[];
     vatBreakdown?: VatDetail[];
     businessName: string | null;
@@ -24,7 +26,7 @@ export interface ReceiptData {
     products: Product[];
     kdvAmount: number | null;
     totalAmount: number | null;
-    transactionType: { type: string; kdvRate: number | null } | null;
+    transactionType: { type: string | null; kdvRate: number | null } | null;
     paymentType: string | null;
 }
 

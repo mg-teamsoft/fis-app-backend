@@ -1,5 +1,6 @@
 import { getVatBreakdown, vatTotal } from "./vatBreakdown";
 import { ReceiptData } from "../types/receiptTypes";
+import { optionalBusinessTaxNo } from './receiptValidationPolicy';
 
 type ReceiptPayload =
   | ReceiptData
@@ -60,7 +61,7 @@ export function mapReceiptDataToReceiptModel(
     userId,
     extractionWarnings: [...(receipt.extractionWarnings ?? []), ...(!parseTransactionDate(receipt.transactionDate) ? ['INVALID_SOURCE_DATE'] : [])],
     businessName: receipt.businessName ?? "Bilinmeyen Şirket",
-    businessTaxNo: receipt.businessTaxNo ?? undefined,
+    businessTaxNo: optionalBusinessTaxNo(receipt.businessTaxNo) ?? undefined,
     receiptNumber: receipt.receiptNumber ?? "Bilinmiyor",
     totalAmount: toNumberOrFallback(receipt.totalAmount),
     vatAmount: mapKdvAmountToVatAmount(receipt) ?? 0,

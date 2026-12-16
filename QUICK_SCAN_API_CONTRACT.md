@@ -2,11 +2,47 @@
 
 Bu belge uygulanmış kodu tanımlar. Mevcut belge ve API adları korunur. Dokümantasyon bu repository'de kök dizinde tutulduğu için bu dosya da aynı yerdedir. Yollar `/api` mount'u hariç verilmiştir; örneğin production isteği `/api/upload/by-key` olur. Kimlik doğrulama mevcut Bearer token mekanizmasıdır. Frontend bu repository'de değiştirilmemiştir.
 
+## 0. Vision Only geçişi (feature/gpt-6-luna-vision)
+
+v8 isteğe bağlı satıcı VKN: `businessTaxNo` zorunlu değildir. Okunamayan/eksik/geçersiz uzunluktaki VKN/TCKN null olur; bu tek başına extraction uyarısı, anomali veya validation hatası üretmez. Tarihsel `invalid_business_tax_number` uyarısı finansal doğrulamayı engellemez; diğer uyarılar engelleyici kalır. OCR/Vision, mapper, manuel kayıt/düzeltme ve ortak doğrulama bu politikayı kullanır. Görselde okunan %1, 495.00 toplam ve 4.90 KDV birbirini doğruluyorsa VKN bulunmaması otomatik tamamlamayı engellemez. Eski kayıtların kalıcı processing/error geçmişi kendiliğinden yeniden yazılmaz.
+
+v7 tek oranlı indirim doğrulaması: Model, ürün tutarı tamlığından bağımsız `printedVatRates` ve `vatRatesComplete` alanlarını çıkarır. İndirim sonrası ürün tutarları tek tek belirlenemese de tüm mali ürün oranları açık ve aynıysa, nihai brüt toplam ile toplam KDV bu basılı oran üzerinden bir kuruş toleransla doğrulanır. Başarılıysa tek oranlı `vatBreakdown` oluşturulur, çözülen `vat_evidence_incomplete` kaldırılır ve oran yeniden hesaplanmış gibi uyarı üretilmez. Başka hata/uyarı yoksa `COMPLETED`, `needsReview=false` olur; QUICK otomatik export koşullarına normal şekilde devam eder. Birden fazla/eksik/belirsiz oran, basılı oran listesiyle çelişen ürün oranı, yanlış toplam/KDV veya ayrı basılı özetle çelişkide bu tamamlama kullanılmaz. Döviz/tevkifat/ek vergi gibi temsil edilemeyen durumlarda tamlık false olmalıdır. `cropped_receipt`, `unreadable_fields`, `conflicting_values` gibi diğer uyarılar silinmez. Bu alanlar modelin iç sözleşmesidir; frontend için yeni alan gerektirmez.
+
+v6 ürün bazlı KDV: Modelin iç `vatRows` satırlarında `source=summary|item` ve kökte `itemRowsComplete` zorunludur. `summary` yalnızca ayrı basılı oran özetini, `item` ürünün açık oranı ve KDV dahil satır tutarını taşır. Ürün satırında modelin verdiği `vatAmount`/`netAmount` kullanılmaz; KDV backend'de oran bazında gruplanan brütlerden hesaplanır. Tüm ürünlerin okunmuş olması, indirim/iade gibi paylaştırılmamış etkilerin bulunmaması, ürün brütlerinin basılı genel toplamla ve hesaplanan KDV'nin basılı toplam KDV ile bir kuruş toleransta uyuşması gerekir. Ayrı özet yoksa bu doğrulama KDV kırılımını oluşturur ve yalnızca çözülen `vat_evidence_incomplete` uyarısını kaldırır; diğer uyarılar korunur. Basılı ayrı özet varsa ürün hesabıyla otomatik üzerine yazılmaz; çelişki review gerektirir. Eksik ürünler, bilinmeyen tutarlar, toplam uyumsuzluğu veya belirtilmeyen düzeltmelerde otomatik onay yapılmaz. Özet ve ürün aynı belgede varsa iki kez toplanmaz. Public ReceiptData formatı değişmez.
+
+v5 bilgi fişi elemesi: Model `documentType=information_slip` döndürür. Job sonucu `status=done`, `queueState=DONE`, `processingStatus=REJECTED`, `needsReview=false`, `processingError=null`, `canRetry=false` olur. Liste/detay/receipt özetleri ve receipt payload'ı `documentType`, `discarded=true`, `discardReason=INFORMATION_SLIP` ve `discardMessage` alanlarını taşır. Frontend bu belgeyi tarama/inceleme akışından doğrudan çıkarmalıdır; kullanıcı kontrol ekranı açılmamalıdır. Job/idempotency kaydı korunur; mali Receipt oluşturulmaz, Receipt kotası düşülmez, Excel'e aktarılmaz. Senkron `/image/upload` sonucunda aynı eleme alanları `response` veya çoklu `responses` öğesindedir. `TÜR: E-ARŞİV FATURA` yazan fakat kendisi `BİLGİ FİŞİ / MALİ DEĞERİ YOKTUR` olan belge de bu sınıftır. Gerçek mali belgeye eşlik eden ek bilgi/POS slipi tek başına gerçek belgenin reddine neden olmamalıdır.
+
+Frontend örneği:
+
+```json
+{
+  "documentType": "information_slip",
+  "discarded": true,
+  "discardReason": "INFORMATION_SLIP",
+  "discardMessage": "Bilgi fişi. Dijital e-Fatura/e-Arşiv belgesini kullanın.",
+  "processingStatus": "REJECTED",
+  "needsReview": false,
+  "canRetry": false
+}
+```
+
+Bu branch'te yeni analizler S3 → GPT-6 Luna Vision → şemalı JSON → backend doğrulaması akışını kullanır. Textract yeni analizlerde çağrılmaz. Prompt `src/prompts/receiptExtractionPrompt.ts`, sürümü `vision-v8`; şema ve KDV hesapları `src/services/receiptVisionSchema.ts` içindedir. Model `OPENAI_VISION_MODEL` ile seçilir, varsayılan `gpt-6-luna`; eski `OPENAI_MODEL` ayarı yeni görsel akışını değiştirmez. Responses API, `detail=high`, `reasoning.effort=low`, en fazla 8192 çıktı token'ı, 90 saniye timeout ve SDK retry=0 kullanılır. Kalıcı worker retry/backoff'u geçerlidir. Görsel ayrıntı seçimi ve model hesabı erişimi canlı örneklerle henüz doğrulanmamıştır.
+
+Görsel byte imzası JPEG/PNG ve en fazla 10 MB olmalıdır. Bu kontrol STANDARD ve QUICK için ortaktır. Ham yanıt, model/prompt sürümünü taşıyan `extractionVersion` ile aynı atomik checkpoint yazımında saklanır. Uyumlu checkpoint'ten tekrar S3/API çağrısı yapılmadan devam edilir; farklı sürüm terminal `CHECKPOINT_VERSION` verir. Sürümsüz eski `openAiOutput`, eski metin parser'ı ve varsa eski `ocrLines` ile işlenir. Yalnızca OCR satırları kaydedilmiş eski iş görsel üzerinden Vision'a geçirilir; tamamlanmış `receipt` yeniden analiz edilmez. Eski alanlar ve parser bu uyumluluk için korunur.
+
+KDV oranı ve basılı brüt/matrah/KDV ayrı alanlar olarak çıkarılır. Eksik KDV yalnızca açık oran bazlı brüt veya matrahtan backend'de hesaplanır; fiş toplamı her orana uygulanmaz. Toplam çelişkisi, eksik/tekrar oran veya model uyarısı `REVIEW_REQUIRED` yapar ve otomatik export'u engeller. Modelin verdiği kanıt bağımsız OCR doğrulaması değildir. Mali fiş olmayan veya birden fazla bağımsız mali fiş içeren görsellerden kaydedilebilir Receipt oluşturulmaz.
+
+v4: Toplam ve toplam KDV biliniyor, oran/kırılım bilinmiyorsa backend etkin oranı `KDV / (Toplam - KDV) * 100` ile hesaplar. `transactionType.kdvRate` ve `vatRateSource=calculated` döner; basılı oran/kırılım üzerine yazılmaz. Birden fazla basılı oran biliniyorsa tek oran üretilmez. Kuruş yuvarlaması içinde KDV'yi üreten tek yapılandırılmış oran varsa o oran kullanılır; aksi halde etkin oran dört ondalıkla döner. Geçersiz tutarlarda veya modelin 0–100 aralığı dışındaki oranlarda hesap yapılmaz. Hesaplanmış oran basılı KDV özeti sayılmaz; `vatBreakdown` uydurulmaz ve `vat_rate_calculated` uyarısı ile review korunur. Kaynak alanı `extracted|calculated|multiple|unknown` olabilir. Eski Job'ların receipt response'u da bu eksik oranı DB'ye yazmadan hesaplayabilir; Job'ın kayıtlı processing/error geçmişi değiştirilmez.
+
+Eski `/image/upload` yolu da aynı servisi kullanır; Python OCR ve Textract çağrıları çıkarılmıştır. Dosya başına 10 MB, istek başına 10 dosya sınırı vardır. Tek görsel cevabı `{response, message}` korunur; çoklu görselde ilk sonuç `response`, bütün sonuçlar ek `responses` dizisindedir. Tüm geçici dosyalar başarı/hata sonrasında temizlenir. Hata durumunda ham servis hatası açılmadan 502 döner. Bu senkron yol worker kuyruğunun kullanıcı/global rezervasyonuna dahil değildir; yeni mobil akış için kalıcı Job yolu tercih edilmelidir.
+
+Benchmark hazırlığı, kabul ölçütleri ve canlı test sınırı için [Vision geçiş planı](VISION_MIGRATION.md). Gerçek fiş karşılaştırması tamamlanmadan doğruluk, hız veya tasarruf oranı doğrulanmış sayılmaz. Bu branch production'a dağıtılmamıştır.
+
 ## 1. Mimari ve önceki Job mekanizmasının analizi
 
 Önceki Job modeli MongoDB'de UUID `jobId`, `userId`, S3 `sourceKey`, `queued/processing/done/error`, parse edilmiş OCR sonucu, inceleme ve hata bilgisini tutuyordu. İş yürütme process belleğindeki FIFO closure kuyruğundaydı. Process başına concurrency vardı; kalıcı yürütme kuyruğu, atomik Job rezervasyonu, kullanıcı limiti, instance'lar arası limit, retry, heartbeat veya restart recovery yoktu. Restart sonrası Mongo'da bekleyen iş bulunsa da yürütülmüyordu.
 
-Mevcut Textract byte-buffer analizi, OpenAI parser/OCR reconciliation, Receipt mapper, tek/çoklu KDV kontrolleri, kota/abonelik modelleri, kullanıcı kuralları, ExcelJS/S3 yazıcısı ve Mongo workbook kilidi kullanıldı. İkinci bir Job kuyruğu veya broker eklenmedi. `JobQueue` bellek implementasyonu Mongo kabul/lease yardımcılarına dönüştürüldü; işler hâlâ mevcut Job koleksiyonunda.
+Önceki Textract/metin parser akışının yerine yukarıdaki Vision analizi ve backend KDV doğrulaması kullanılır. Receipt mapper, tek/çoklu KDV kontrolleri, kota/abonelik modelleri, kullanıcı kuralları, ExcelJS/S3 yazıcısı ve Mongo workbook kilidi kullanıldı. İkinci bir Job kuyruğu veya broker eklenmedi. `JobQueue` bellek implementasyonu Mongo kabul/lease yardımcılarına dönüştürüldü; işler hâlâ mevcut Job koleksiyonunda.
 
 Deployment mevcut Node HTTP servisi ve standalone MongoDB 6 Compose yapısıdır. Worker aynı backend process'inde başlar; birden fazla instance aynı MongoDB üzerinden koordine olur. Replica set veya transaction gerektiren yeni bağımlılık yoktur. Uygulama başlangıcında veri migration'ı çalışmaz.
 
@@ -27,7 +63,7 @@ QUICK için `autoExport` varsayılan true; false gönderilirse yalnızca otomati
 
 Frontend her fotoğraf için bir kalıcı `clientScanId`, yerel görsel dosyası ve upload/Job durum kaydı tutmalıdır. ID, kamera işlemi tamamlanınca bir kez üretilmeli; restart veya bağlantı hatasında aynı mantıksal tarama için korunmalıdır. Öneri UUID. Backend 1–128 karakter harf/rakam/tire/alt çizgi kabul eder.
 
-Crop/resize frontend sorumluluğudur. QUICK JPEG veya PNG, boş olmayan ve en fazla 10 MB S3 nesnesi kabul eder. Özel piksel ölçüsü veya frontend resize algoritması zorunlu tutulmamıştır. Fotoğraf içinde tek bağımsız fiş beklenir. Her tarama için ayrı S3 key kullanılmalı; Job teslim edildikten sonra key'in içeriği değiştirilmemelidir.
+Crop/resize frontend sorumluluğudur. STANDARD ve QUICK JPEG veya PNG, boş olmayan ve en fazla 10 MB görsel kabul eder. Özel piksel ölçüsü veya frontend resize algoritması zorunlu tutulmamıştır. Fotoğraf içinde tek bağımsız fiş beklenir. Her tarama için ayrı S3 key kullanılmalı; Job teslim edildikten sonra key'in içeriği değiştirilmemelidir.
 
 Frontend kullanıcıya upload hatası, devam eden analiz, inceleme gereksinimi ve Excel hatasını ayrı gösterecek. Kamera önceki Job'ın bitmesini beklemeyecek.
 
@@ -120,9 +156,9 @@ Mevcut DELETE endpoint'i legacy Job'larda korunur. Kalıcı kuyruk Job'ları ide
 | DONE | Akış tamamlandı; veri REVIEW_REQUIRED olabilir |
 | DEAD | Terminal kuyruk hatası veya deneme sınırı |
 
-Aşamalar `QUEUED → S3 → TEXTRACT → OPENAI → PARSING_MAPPING → MAPPING_VALIDATION → RECEIPT → EXPORT_ELIGIBILITY → EXPORT → COMPLETED`. Uygun olmayan dallarda Receipt veya export aşamaları atlanır. `stageHistory` aşama başlangıcı, zaman ve toplam claim numarasını tutar. `currentStage`, queueState ve hata alanları birlikte değerlendirilir. Yapılandırılmış loglar aşama başlangıcını, attempt bitişini, süreyi, hata kodunu ve export sonucunu verir.
+Aşamalar `QUEUED → S3 → VISION → PARSING_MAPPING → MAPPING_VALIDATION → RECEIPT → EXPORT_ELIGIBILITY → EXPORT → COMPLETED`. Uygun olmayan dallarda Receipt veya export aşamaları atlanır. `stageHistory` aşama başlangıcı, zaman ve toplam claim numarasını tutar. `currentStage`, queueState ve hata alanları birlikte değerlendirilir. Yapılandırılmış loglar aşama başlangıcını, attempt bitişini, süreyi, hata kodunu ve export sonucunu verir.
 
-Textract satırları `ocrLines`, ham OpenAI metni `openAiOutput`, parse edilmiş ReceiptData mevcut `receipt` alanında checkpoint edilir. Retry mümkün olduğunca bunlardan devam eder. Ham veri DB'de kalır, public Job cevabına veya loga eklenmez. Uzak servis tamamlanıp checkpoint DB'ye yazılmadan process ölürse o uzak çağrı tekrar gerekebilir; tam exactly-once OCR garantisi yoktur.
+Yeni Vision yanıtı `openAiOutput` + `extractionVersion`, parse edilmiş ReceiptData mevcut `receipt` alanında checkpoint edilir. `ocrLines` yalnızca eski iş uyumluluğu için korunur. Retry mümkün olduğunca bunlardan devam eder. Ham veri DB'de kalır, public Job cevabına veya loga eklenmez. Uzak servis tamamlanıp checkpoint DB'ye yazılmadan process ölürse o uzak çağrı tekrar gerekebilir; tam exactly-once OCR garantisi yoktur.
 
 `processingStatus=PENDING|PROCESSING|COMPLETED|REVIEW_REQUIRED|FAILED` korunur. Export başarısızlığı başarılı OCR'ı FAILED yapmaz. İş akışı export beklerken `RETRY` olsa da işleme `COMPLETED` kalabilir. `queueErrorCode/queueError` kuyruk hatasını, `processingError` OCR/veri hatasını, bağlı Receipt'in `exportError` alanı mali aktarım hatasını açıklar.
 
@@ -183,7 +219,7 @@ Tek `jobadmissions` dokümanında `_id=ocr`, aktif slotlar ve cluster limitleri 
 
 Kullanıcılar arasında döngüsel seçim, kullanıcı içinde en eski uygun Job tercih edilir. READY/RETRY ve expired RUNNING sorguları indekslidir. Poll varsayılan 2 saniyedir; sürekli busy loop yoktur. Kuyruk backlog'u kullanıcı başına 100 için ön kontrol uygulanır. Bu kontrol concurrency rezervasyonu değildir; eş zamanlı intake isteklerinde küçük bir aşım mümkündür. Mevcut IP başına 100 istek/dakika limit korunur; distributed abuse kontrolü eklenmedi.
 
-Heartbeat lease'in üçte birinde yeniler. Her durum/checkpoint yazımı token + geçerli lease koşuluna bağlıdır. Eski token yeni sahibin durumunu ezemez. Lease kaybında destekleyen S3/Textract/OpenAI istemcilerine abort sinyali verilir. Uzak servis bağlantı kesildikten sonra kendi kabul ettiği işi bitirebilir; global limit canlı uygulama rezervasyonları içindir, sağlayıcı tarafında tam exactly-once garantisi değildir. Instance saatleri senkron tutulmalıdır.
+Heartbeat lease'in üçte birinde yeniler. Her durum/checkpoint yazımı token + geçerli lease koşuluna bağlıdır. Eski token yeni sahibin durumunu ezemez. Lease kaybında destekleyen S3/OpenAI istemcilerine abort sinyali verilir. Uzak servis bağlantı kesildikten sonra kendi kabul ettiği işi bitirebilir; global limit canlı uygulama rezervasyonları içindir, sağlayıcı tarafında tam exactly-once garantisi değildir. Instance saatleri senkron tutulmalıdır.
 
 SIGTERM/SIGINT yeni HTTP bağlantısı ve claim'leri durdurur, mevcut işleri heartbeat ile bitirmeyi bekler, sonra Mongo'yu kapatır. Production Compose grace süresi 60 saniyedir; daha uzun işte zorunlu kill sonrası analiz lease ile kurtarılır. Aynı workbook'a güvenli yazım limiti 1'dir; `EXCEL_USER_CONCURRENCY` yalnızca 1 kabul eder. Daha büyük değer ortak S3 dosyası için güvenli olmadığından startup reddeder.
 
@@ -273,4 +309,4 @@ Canlı S3/Textract/OpenAI doğruluğu, gerçek S3 upload ortasında process kill
 
 Frontend: kalıcı fotoğraf/ID kuyruğu; crop/resize ve S3 PUT; QUICK body; aynı ID ile uzlaştırma; Job polling; processing/export ayrı etiketleri; bağlı Receipt ve canRetry kullanımı; explicit review/PATCH; manuel güvenli export retry; belirsiz yazımda operasyonel mesaj; kontrollü yerel görsel temizliği uygulanmalıdır. Bunlar backend'de uygulanmış frontend özellikleri olarak değerlendirilmemelidir.
 
-Açık riskler bu belgedeki lease/uzak servis sınırı, manuel workbook mutabakatı, plan ledger büyümesi, sabit plan kurtarması, soft intake kapasitesi ve staging/live test gereksinimleridir. Commit/push yapılmadı; yeni paket bağımlılığı eklenmedi.
+Açık riskler bu belgedeki lease/uzak servis sınırı, manuel workbook mutabakatı, plan ledger büyümesi, sabit plan kurtarması, soft intake kapasitesi ve staging/live test gereksinimleridir. Yeni paket bağımlılığı eklenmedi. Bu belgedeki önceki test sayıları ilk Quick Scan teslimatına aittir; Vision doğrulaması VISION_MIGRATION.md içinde ayrıca belirtilir.

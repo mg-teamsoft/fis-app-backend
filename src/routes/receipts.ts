@@ -11,6 +11,7 @@ import {
 } from '../controllers/receiptController';
 import { auditInterceptor } from '../middleware/auditInterceptor';
 import { checkImageQuota } from '../middleware/checkQuota';
+import { receiptPatchDebugLog } from '../middleware/receiptPatchDebugLog';
 
 const router = express.Router();
 
@@ -19,7 +20,7 @@ router.get('/', auditInterceptor('RECEIPT_LIST'), listReceipts);
 router.get('/listReceiptListItems', auditInterceptor('RECEIPT_LIST_ITEM'), listReceiptListItems);
 router.post('/export', auditInterceptor('RECEIPT_EXPORT'), bulkExportReceipts);
 router.get('/export', auditInterceptor('RECEIPT_EXPORT'), exportReceiptsToExcel);
-router.patch('/:id', auditInterceptor('RECEIPT_UPDATE'), updateReceiptVat);
+router.patch('/:id', auditInterceptor('RECEIPT_UPDATE'), receiptPatchDebugLog, updateReceiptVat);
 router.get('/vat-rates', getReceiptVatRates);
 router.get('/:id', auditInterceptor('RECEIPT_DETAIL'), getReceiptDetail);
 

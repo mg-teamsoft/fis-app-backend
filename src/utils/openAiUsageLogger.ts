@@ -5,6 +5,7 @@ import { resolve, join } from 'node:path';
 // https://developers.openai.com/api/docs/models/gpt-4o-mini
 const miniRate = { input: 0.15, cachedInput: 0.075, output: 0.60 };
 const rates: Record<string, typeof miniRate> = {
+  'gpt-6-luna': { input: 0.10, cachedInput: 0.01, output: 0.50 },
   'gpt-4o-mini': miniRate,
   'gpt-4o-mini-2024-07-18': miniRate,
 };
@@ -26,7 +27,7 @@ export function usageMetrics(model: string, usage: unknown) {
       : null,
     pricingStatus: !known ? 'usage_unavailable' : rate ? 'estimated' : 'model_price_unknown',
     pricingUsdPerMillion: rate ?? null,
-    pricingVerifiedOn: rate ? '2026-09-10' : null,
+    pricingVerifiedOn: rate ? (model === 'gpt-6-luna' ? '2026-12-12' : '2026-09-10') : null,
   };
 }
 

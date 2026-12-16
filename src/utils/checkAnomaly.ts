@@ -1,5 +1,6 @@
 import { vatTotal } from "./vatBreakdown";
 import { ReceiptData } from '../types/receiptTypes';
+import { blockingExtractionWarnings } from './receiptValidationPolicy';
 
 /**
  * Checks if the receipt has suspicious or inconsistent financial data:
@@ -18,5 +19,5 @@ export function checkAnomaly(receipt: ReceiptData): boolean {
   const details = receipt.vatBreakdown ?? [];
   const isBreakdownInconsistent = details.length > 0 && kdvAmount !== null &&
     Math.abs(Math.round(vatTotal(details) * 100) - Math.round(kdvAmount * 100)) > 1;
-  return Boolean(receipt.extractionWarnings?.length) || isTotalMissing || isKDVInvalid || isKDVGreaterThanTotal || isBreakdownInconsistent;
+  return blockingExtractionWarnings(receipt.extractionWarnings).length > 0 || isTotalMissing || isKDVInvalid || isKDVGreaterThanTotal || isBreakdownInconsistent;
 }

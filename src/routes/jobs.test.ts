@@ -4,10 +4,12 @@ import request from 'supertest';
 jest.mock('../utils/jwtUtil', () => ({ JwtUtil: { extractUser: jest.fn() } }));
 jest.mock('../services/jobManagement', () => ({ retryJob: jest.fn(), linkedReceipts: jest.fn(), publicJobStatus: jest.fn() }));
 jest.mock('../services/jobObservability', () => ({ jobMetrics: jest.fn() }));
+jest.mock('../models/JobModel', () => ({ JobModel: { findOne: jest.fn() } }));
 import router from './jobs';
 import { JwtUtil } from '../utils/jwtUtil';
-import { retryJob } from '../services/jobManagement';
+import { retryJob, linkedReceipts, publicJobStatus } from '../services/jobManagement';
 import { jobMetrics } from '../services/jobObservability';
+import { JobModel } from '../models/JobModel';
 const app = express(); app.use(express.json(), router);
 beforeEach(() => { jest.resetAllMocks(); jest.mocked(JwtUtil.extractUser).mockResolvedValue({ userId: 'owner', fullname: 'Name' } as any); });
 it('requires an authenticated user for retry', async () => {
@@ -26,4 +28,19 @@ it('routes metrics before the job ID route and scopes them to the owner', async 
   expect(response.status).toBe(200);
   expect(response.body.metrics.pending).toBe(2);
   expect(jobMetrics).toHaveBeenCalledWith('owner');
+});
+it.each(['/job', '/job/receipt'])('returns all receipt fields including the known VAT rate via %s', async endpoint => {
+  jest.mocked(JobModel.findOne).mockResolvedValue({ jobId: 'job', status: 'done',
+    receipt: { receiptNumber: '1', vatBreakdown: [{ vatRate: 1, vatAmount: 48.12 }] } } as any);
+  jest.mocked(linkedReceipts).mockResolvedValue(new Map());
+  jest.mocked(publicJobStatus).mockReturnValue({} as any);
+  const result = await request(app).get(endpoint);
+  const receipt = endpoint === '/job' ? result.body.job.receipt : result.body.receipt;
+  expect(result.status).toBe(200);
+  expect(receipt).toEqual({ documentType: 'unknown', discarded: false, discardReason: null, discardMessage: null,
+    vatRateSource: 'extracted', businessName: null, businessTaxNo: null, transactionDate: null,
+    receiptNumber: '1', products: [], kdvAmount: null, totalAmount: null,
+    transactionType: { type: null, kdvRate: 1 }, paymentType: null,
+    vatBreakdown: [{ vatRate: 1, vatAmount: 48.12 }], extractionWarnings: [] });
+  expect(JobModel.findOne).toHaveBeenCalledWith({ jobId: 'job', userId: 'owner' });
 });

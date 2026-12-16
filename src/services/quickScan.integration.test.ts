@@ -12,8 +12,7 @@ jest.mock('./s3Service', () => ({
   headObject: jest.fn(async () => ({ ContentLength: 4, ContentType: 'image/jpeg', ETag: 'etag' })),
   getObjectBuffer: jest.fn(async () => Buffer.from('jpeg')),
 }));
-jest.mock('./awsTextractService', () => ({ extractTextFromBuffer: jest.fn(async () => ['TOTAL 120']) }));
-jest.mock('./openaiToReceiptDataService', () => ({ extractReceiptWithOpenAI: jest.fn(async (_lines: unknown, context: any) => ({
+jest.mock('./receiptVisionService', () => ({ RECEIPT_VISION_VERSION: 'vision-v8:gpt-6-luna', extractReceiptFromImage: jest.fn(async (_lines: unknown, context: any) => ({
   businessName: 'Market', receiptNumber: context.jobId, totalAmount: 120, kdvAmount: 20,
   transactionDate: '01.11.2026', transactionType: { type: 'purchase', kdvRate: 20 }, paymentType: 'card', products: [],
 })) }));
@@ -23,7 +22,7 @@ import { startJobFromKey, startJobWorker, stopJobWorker } from './jobProcessor';
 import { retryJob } from './jobManagement';
 import { jobMetrics } from './jobObservability';
 import { assertQuickScanIndexes } from './quickScanIndexes';
-import { extractReceiptWithOpenAI } from './openaiToReceiptDataService';
+import { extractReceiptFromImage } from './receiptVisionService';
 import { writeReceiptToS3WithMonthlySheets } from './excelWriterWithExcelJs';
 // Opt in only against a disposable local MongoDB; never use MONGODB_URI here.
 const uri = process.env.QUICK_SCAN_TEST_MONGO;
@@ -172,7 +171,7 @@ suite('Quick Scan standalone MongoDB invariants', () => {
     let release!: (value: any) => void;
     let started!: () => void;
     const entered = new Promise<void>(resolve => { started = resolve; });
-    jest.mocked(extractReceiptWithOpenAI).mockImplementationOnce(async () => { started(); return new Promise(resolve => { release = resolve; }); });
+    jest.mocked(extractReceiptFromImage).mockImplementationOnce(async () => { started(); return new Promise(resolve => { release = resolve; }); });
     const previousPoll = config.jobPollMs, previousLease = config.jobLeaseMs;
     config.jobPollMs = 30; config.jobLeaseMs = 300;
     try {

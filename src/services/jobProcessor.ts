@@ -3,7 +3,7 @@ export { isRetryable } from './jobRetry';
 import { logJob } from './jobObservability';
 import config from '../configs/config';
 import { checkAnomaly } from '../utils/checkAnomaly';
-import { extractTextFromBuffer } from './awsTextractService';
+import { extractReceiptFromImage, RECEIPT_VISION_VERSION } from './receiptVisionService';
 import { extractReceiptWithOpenAI } from './openaiToReceiptDataService';
 import { getObjectBuffer, headObject, uploadBufferToS3 } from './s3Service';
 import { JobModel, JobDoc } from '../models/JobModel';
@@ -100,28 +100,48 @@ export async function processClaimedJob(job: JobDoc) {
     if (!job.receipt && (job.analysisAttemptCount ?? job.attemptCount ?? 0) > (job.maxAttempts ?? config.jobMaxAttempts))
       throw Object.assign(new Error('Job attempts exhausted during crash recovery'), { permanent: true });
     if (!job.receipt) {
-      if (!job.ocrLines?.length) {
-        await at('S3');
-        const head = await headObject(job.sourceKey, controller.signal);
-        if (job.scanMode === 'QUICK' && (!head.ContentLength || head.ContentLength > 10 * 1024 * 1024 ||
-            (head.ContentType && !['image/jpeg', 'image/png'].includes(head.ContentType))))
-          throw Object.assign(new Error('Expected a JPEG/PNG image up to 10 MB'), { permanent: true });
-        if (job.imageETag && job.imageETag !== head.ETag) throw Object.assign(new Error('Source image changed'), { permanent: true });
-        await write({ imageETag: head.ETag });
-        const buffer = await getObjectBuffer(job.sourceKey, head.ETag, controller.signal);
-        await at('TEXTRACT');
-        const ocrLines = await extractTextFromBuffer(buffer, controller.signal);
-        await write({ ocrLines });
+      // Old text checkpoints are parsed with their original contract. OCR lines alone
+      // are insufficient for Vision; unfinished jobs without output use the image.
+      if (job.openAiOutput !== undefined && job.extractionVersion && job.extractionVersion !== RECEIPT_VISION_VERSION)
+        throw Object.assign(new Error('Unsupported extraction checkpoint version'), { permanent: true, code: 'CHECKPOINT_VERSION' });
+      let receipt;
+      if (job.openAiOutput !== undefined && !job.extractionVersion) {
+        await at('PARSING_MAPPING');
+        receipt = await extractReceiptWithOpenAI(job.ocrLines ?? [], { rawOutput: job.openAiOutput });
+      } else {
+        let buffer: Buffer | undefined;
+        if (job.openAiOutput === undefined) {
+          await at('S3');
+          const head = await headObject(job.sourceKey, controller.signal);
+          if (!head.ContentLength || head.ContentLength > 10 * 1024 * 1024 ||
+              (head.ContentType && !['image/jpeg', 'image/png', 'application/octet-stream'].includes(head.ContentType)))
+            throw Object.assign(new Error('Expected a JPEG/PNG image up to 10 MB'), { permanent: true, code: 'INVALID_IMAGE' });
+          if (job.imageETag && job.imageETag !== head.ETag) throw Object.assign(new Error('Source image changed'), { permanent: true });
+          await write({ imageETag: head.ETag });
+          buffer = await getObjectBuffer(job.sourceKey, head.ETag, controller.signal);
+        }
+        await at('VISION');
+        receipt = await extractReceiptFromImage(buffer, { jobId: job.jobId, signal: controller.signal, onStage: at,
+          rawOutput: job.openAiOutput,
+          onRawOutput: output => write({ openAiOutput: output, extractionVersion: RECEIPT_VISION_VERSION }) });
       }
-      await at('OPENAI');
-      const receipt = await extractReceiptWithOpenAI(job.ocrLines!, { jobId: job.jobId, signal: controller.signal, onStage: at, rawOutput: job.openAiOutput, onRawOutput: output => write({ openAiOutput: output }) });
-      await at('MAPPING_VALIDATION');
-      const validation = processingFields(mapReceiptDataToReceiptModel(receipt, job.userId, '', job.sourceKey));
-      // QUICK accepts valid zero-rate receipts; STANDARD retains its anomaly policy.
-      const missingQuickData = job.scanMode === 'QUICK' && !quickReceiptBody({ receipt, userId: job.userId, sourceKey: job.sourceKey });
-      if (missingQuickData && !validation.processingError) Object.assign(validation, { processingError: { errorStage: 'VALIDATION', errorCode: 'REQUIRED_FIELD', errorMessage: 'Required source data is missing; no receipt was fabricated' } });
-      const needsReview = missingQuickData || validation.processingStatus !== 'COMPLETED' || (job.scanMode !== 'QUICK' && checkAnomaly(receipt));
-      await write({ receipt, needsReview, ...validation, processingStatus: needsReview ? 'REVIEW_REQUIRED' : 'COMPLETED' });
+      if (receipt.documentType === 'information_slip') {
+        await write({ receipt });
+      } else {
+        await at('MAPPING_VALIDATION');
+        const validation = processingFields(mapReceiptDataToReceiptModel(receipt, job.userId, '', job.sourceKey));
+        // QUICK accepts valid zero-rate receipts; STANDARD retains its anomaly policy.
+        const missingQuickData = job.scanMode === 'QUICK' && !quickReceiptBody({ receipt, userId: job.userId, sourceKey: job.sourceKey });
+        if (missingQuickData && !validation.processingError) Object.assign(validation, { processingError: { errorStage: 'VALIDATION', errorCode: 'REQUIRED_FIELD', errorMessage: 'Required source data is missing; no receipt was fabricated' } });
+        const needsReview = missingQuickData || validation.processingStatus !== 'COMPLETED' || (job.scanMode !== 'QUICK' && checkAnomaly(receipt));
+        await write({ receipt, needsReview, ...validation, processingStatus: needsReview ? 'REVIEW_REQUIRED' : 'COMPLETED' });
+      }
+    }
+    if (job.receipt?.documentType === 'information_slip') {
+      await write({ needsReview: false, processingStatus: 'REJECTED', processingError: null,
+        retryable: false, queueErrorCode: null, durationMs: Date.now() - started, queueState: 'DONE',
+        currentStage: 'COMPLETED', status: 'done', finishedAt: new Date(), error: null }, true);
+      return;
     }
     if (job.scanMode === 'QUICK') {
       await at('RECEIPT');

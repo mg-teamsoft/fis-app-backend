@@ -40,7 +40,16 @@ const options: swaggerJsdoc.Options = {
         },
         ReceiptData: {
           type: 'object',
+          required: ['businessName', 'businessTaxNo', 'transactionDate', 'receiptNumber', 'products',
+            'kdvAmount', 'totalAmount', 'transactionType', 'paymentType', 'vatBreakdown', 'extractionWarnings', 'vatRateSource',
+            'documentType', 'discarded', 'discardReason', 'discardMessage'],
           properties: {
+            documentType: { type: 'string', enum: ['receipt', 'information_slip', 'not_receipt', 'multiple_receipts', 'unknown'] },
+            discarded: { type: 'boolean', description: 'Frontend should remove this document from scan/review flow when true' },
+            discardReason: { type: 'string', nullable: true, enum: ['INFORMATION_SLIP'] },
+            discardMessage: { type: 'string', nullable: true },
+            vatRateSource: { type: 'string', enum: ['extracted', 'calculated', 'multiple', 'unknown'],
+              description: 'calculated is an effective rate derived from gross and VAT totals, not a verified printed tax rate' },
             businessName: { type: 'string', nullable: true },
             businessTaxNo: { type: 'string', nullable: true },
             transactionDate: { type: 'string', nullable: true },
@@ -64,13 +73,14 @@ const options: swaggerJsdoc.Options = {
             totalAmount: { type: 'number', nullable: true },
             transactionType: {
               type: 'object',
-              nullable: true,
+              required: ['type', 'kdvRate'],
               properties: {
-                type: { type: 'string' },
+                type: { type: 'string', nullable: true },
                 kdvRate: { type: 'number', nullable: true },
               },
             },
             paymentType: { type: 'string', nullable: true },
+            extractionWarnings: { type: 'array', items: { type: 'string' } },
           },
         },
         Job: {

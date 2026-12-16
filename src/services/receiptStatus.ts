@@ -1,8 +1,10 @@
 import { manualRetryAllowed } from './jobRetry';
 import { getVatBreakdown, validateVatBreakdown, vatTotal } from '../utils/vatBreakdown';
 import { ReceiptData } from '../types/receiptTypes';
+import { documentDisposition } from '../utils/documentDisposition';
+import { blockingExtractionWarnings } from '../utils/receiptValidationPolicy';
 
-export const processingStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'REVIEW_REQUIRED', 'FAILED'] as const;
+export const processingStatuses = ['PENDING', 'PROCESSING', 'COMPLETED', 'REVIEW_REQUIRED', 'FAILED', 'REJECTED'] as const;
 export const exportStatuses = ['NOT_EXPORTED', 'EXPORTING', 'EXPORTED', 'FAILED', 'UNKNOWN', 'OUTCOME_UNKNOWN'] as const;
 // Shared by the API eligibility check and the atomic export reservation.
 export const exportableStatuses = ['NOT_EXPORTED', 'FAILED', 'UNKNOWN'] as const;
@@ -12,6 +14,7 @@ export type ReceiptError = { errorStage: string; errorCode: string; errorMessage
 const error = (errorCode: string, errorMessage: string): ReceiptError => ({ errorStage: 'VALIDATION', errorCode, errorMessage });
 
 export function validateReceipt(r: any): ReceiptError | null {
+  const warnings = blockingExtractionWarnings(r.extractionWarnings);
   for (const key of ['businessName', 'receiptNumber', 'transactionType', 'paymentType']) {
     if (typeof r[key] !== 'string' || !r[key].trim() || ['Bilinmiyor', 'Bilinmeyen Şirket'].includes(r[key]))
       return error('REQUIRED_FIELD', `${key} is required`);
@@ -21,6 +24,9 @@ export function validateReceipt(r: any): ReceiptError | null {
   if (typeof r.totalAmount !== 'number' || !Number.isFinite(r.totalAmount) || r.totalAmount <= 0 ||
       typeof r.vatAmount !== 'number' || !Number.isFinite(r.vatAmount) || r.vatAmount < 0 || r.vatAmount > r.totalAmount)
     return error('INVALID_AMOUNT', 'Invalid totalAmount or vatAmount');
+  // Legacy mapper fallback 0 is not evidence of a printed zero VAT rate.
+  if (!r.vatBreakdown?.length && warnings.includes('vat_evidence_incomplete'))
+    return error('VAT_EVIDENCE_INCOMPLETE', 'Printed VAT rate or breakdown could not be verified');
   if (typeof r.vatRate !== 'number' || !Number.isFinite(r.vatRate) || r.vatRate < 0 || r.vatRate > 100)
     return error('VAT_INCONSISTENT', 'Invalid vatRate');
   try {
@@ -36,7 +42,7 @@ export function validateReceipt(r: any): ReceiptError | null {
     if (taxableGross - r.totalAmount > tolerance || (!details.some(d => d.vatRate === 0) && Math.abs(taxableGross - r.totalAmount) > tolerance))
       return error('VAT_INCONSISTENT', 'VAT taxable amounts are inconsistent with total');
   } catch (e: any) { return error('VAT_INCONSISTENT', e.message); }
-  if (r.extractionWarnings?.length) return error('EXTRACTION_WARNING', r.extractionWarnings.join('; '));
+  if (warnings.length) return error('EXTRACTION_WARNING', warnings.join('; '));
   return null;
 }
 
@@ -52,7 +58,7 @@ export function receiptStatus(r: any) {
   const validationError = validateReceipt(r);
   const cannotExportReason = r.quotaPending ? 'QUOTA_PENDING' : processingStatus !== 'COMPLETED' ? 'PROCESSING_NOT_COMPLETED'
     : validationError?.errorCode ?? (!(exportableStatuses as readonly string[]).includes(exportStatus) ? `EXPORT_${exportStatus}` : null);
-  return { processingStatus, exportStatus, canExport: cannotExportReason === null, cannotExportReason,
+  return { processingStatus, needsReview: processingStatus === 'REVIEW_REQUIRED', exportStatus, canExport: cannotExportReason === null, cannotExportReason,
     processingError: r.processingError ?? validationError, exportError: r.exportError ?? null,
     processedAt: r.processedAt ?? null, exportedAt: r.exportedAt ?? null, exportAttemptCount: r.exportAttemptCount ?? 0 };
 }
@@ -66,7 +72,7 @@ export function receiptToExcelData(r: any): ReceiptData {
 
 export function jobStatus(j: any) {
   const processingStatus = j.processingStatus ?? ({ queued: 'PENDING', processing: 'PROCESSING', error: 'FAILED', done: 'REVIEW_REQUIRED' } as any)[j.status];
-  return { canRetry: manualRetryAllowed(j), analysisAttemptCount: j.analysisAttemptCount ?? 0, exportAttemptCount: j.exportAttemptCount ?? 0,
+  return { ...documentDisposition(j.receipt), canRetry: manualRetryAllowed(j), analysisAttemptCount: j.analysisAttemptCount ?? 0, exportAttemptCount: j.exportAttemptCount ?? 0,
     workbookBusyCount: j.workbookBusyCount ?? 0, manualRetryCount: j.manualRetryCount ?? 0, queueErrorCode: j.queueErrorCode ?? null,
     queueError: j.error ?? null, autoExportResult: j.autoExportResult ?? null, stageHistory: j.stageHistory ?? [], scanMode: j.scanMode ?? 'STANDARD', clientScanId: j.clientScanId ?? null,
     autoExport: j.autoExport ?? false, queueState: j.queueState ?? null, currentStage: j.currentStage ?? null,

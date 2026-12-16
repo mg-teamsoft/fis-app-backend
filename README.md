@@ -4,7 +4,7 @@ Backend for the receipt OCR pipeline. It presigns uploads to S3, runs OCR + pars
 
 ## What It Does
 - Presigned S3 upload flow with duplicate detection via `sha256`
-- Async OCR job runner (Tesseract → Textract → OpenAI fallback) with status tracking in MongoDB
+- Durable receipt job runner (S3 → GPT-6 Luna Vision → structured JSON → validation) with status tracking in MongoDB
 - Manual Excel append endpoint (per-user workbook stored in S3)
 - Auth + email verification; most routes are JWT-protected
 - Swagger UI available at `http://localhost:3000/api-docs`
@@ -35,7 +35,7 @@ FIS_APP/
 - MongoDB (set `MONGODB_URI` and optionally `MONGODB_DB`)
 - AWS S3 credentials (`S3_BUCKET`, `AWS_REGION`, `S3_UPLOAD_PREFIX`)
 - JWT secret/keys (`JWT_SECRET` or `JWT_PUBLIC_KEY`/`JWT_JWKS_URL`)
-- Python 3.x + Tesseract (`tur.traineddata` in your tessdata path) for local OCR
+- OpenAI API access to `gpt-6-luna` (override with `OPENAI_VISION_MODEL`); Python/Textract are not used by the active upload paths
 
 ## Local Run
 1. Copy `.env.example` if present (or create `.env`) and set at least:  
@@ -79,7 +79,7 @@ Request bodies and OCR text are not copied into these usage records. Background
 work inherits the initiating request's context even after the HTTP response.
 Calls made outside an HTTP context have a generated request ID and null endpoint.
 
-Cost uses standard text API rates for `gpt-4o-mini` and its `2024-07-18` snapshot:
+Luna Vision uses standard token rates of $0.10 input, $0.01 cached input and $0.50 output per million tokens, verified 2026-12-12. Image tokens are included in returned input usage. Legacy cost estimates use standard text API rates for `gpt-4o-mini` and its `2024-07-18` snapshot:
 $0.15 input, $0.075 cached input, $0.60 output per million tokens, verified
 2026-09-10 at https://developers.openai.com/api/docs/models/gpt-4o-mini.
 The applied rates are included in each record. Update the rate table in
@@ -99,14 +99,11 @@ This retention does not manage Docker/stdout log storage.
 ### Receipt job processing
 
 `POST /upload/by-key` queues the S3 key. Each job downloads the frontend-prepared
-JPEG, sends its bytes to Textract, sends the extracted lines to OpenAI, and checks
+JPEG/PNG, sends its bytes directly to GPT-6 Luna Vision, validates structured JSON, and checks
 the resulting receipt for anomalies. The job path does not use local OCR or temporary
-files. The existing direct `/image/upload` endpoint retains its separate legacy flow.
+files. The direct `/image/upload` endpoint uses the same Vision service with temporary upload files.
 
-Set `JOB_CONCURRENCY` to a positive integer (default: `2`) to limit simultaneous
-jobs per backend process, including S3 downloads. This is an in-memory FIFO queue:
-queued/active jobs are not recovered automatically after restart, and multiple
-replicas each have their own limit. Use a durable queue for restart recovery.
+Set `JOB_CONCURRENCY` to a positive integer (default: `2`) for the MongoDB-coordinated global job limit, including S3 downloads. `JOB_USER_CONCURRENCY` bounds each user. Durable leases, heartbeat, retry and expired-lease recovery coordinate multiple replicas; see `QUICK_SCAN_API_CONTRACT.md`.
 
 Completed jobs retain `status: "done"` and expose `needsReview`: `true` requires
 manual review, `false` passed the anomaly check, and `null` means not yet checked
@@ -157,3 +154,11 @@ VAT_RATES=1,10,20
 Örneğin `VAT_RATES=1,8,18,25` yapılıp servis yeniden başlatıldığında yeni Excel çıktıları, OCR yönergesi ve tek oran tamamlama işlemi bu oranları kullanır. Ayar yoksa varsayılan `1,10,20` kullanılır. Oranlar virgülle ayrılır; ondalık oran için nokta kullanılır (`2.5`). Hatalı/boş ayar servis başlangıcında reddedilir; tekrarlar temizlenir, oranlar sıralanır.
 
 Ekranlar oran seçeneklerini oturum doğrulamalı `GET /api/receipts/vat-rates` üzerinden `{ "vatRates": [1,10,20] }` biçiminde alabilir. Eski fişlerdeki farklı oranlar kayıt ve düzenleme sırasında kabul edilmeye devam eder. Mevcut Excel dosyasına ekleme yapılırken eski oran kolonları yerinde kalır ve yeni oran kolonları sona eklenir; eski hücrelerin başlıkları değiştirilmez.
+
+## Vision Only migration
+
+New scans use `OPENAI_VISION_MODEL` (default `gpt-6-luna`), independently of legacy `OPENAI_MODEL`. The prompt is in `src/prompts/receiptExtractionPrompt.ts`. See [Vision migration and benchmark](VISION_MIGRATION.md) for checkpoint compatibility, validation, evaluation and rollout requirements.
+
+### Temporary receipt PATCH diagnostics
+
+Only `PATCH /api/receipts/:id` emits `receipt.patch.request` and `receipt.patch.response` debug events. They include request/response bodies, receipt ID, the existing HTTP request ID, status and duration. Duplicate-key responses also include structured Mongo `code`, `keyPattern` and `keyValue` when available. Headers are not collected; known secret fields and signed/image URLs are redacted. The business response is unchanged. These temporary logs are enabled by default for the current test; set `RECEIPT_PATCH_DEBUG_LOGS=false` (or `0`) to disable them.

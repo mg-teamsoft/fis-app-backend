@@ -126,7 +126,7 @@ PATCH /receipts/507f1f77bcf86cd799439011
 }
 ```
 
-HTTP 200 cevabı güncellenmiş tam model + durum alanlarıdır. Düzenlenebilir alanlar: `businessName`, `businessTaxNo`, `receiptNumber`, `totalAmount`, `vatAmount`, `vatRate`, `transactionDate`, `transactionType`, `paymentType`, `vatBreakdown`. PATCH tarihini ISO gönderin. Detay verilmiş ve boş değilse ana KDV gönderilmedikçe detay toplamından hesaplanır, tek/çoklu oran alanı güncellenir. `acknowledgeReview: true` kullanıcının OCR uyarılarını inceleyip onayladığını belirtir; `INVALID_SOURCE_DATE` uyarısını kaldırmak için ayrıca gerçek `transactionDate` düzeltmesi gerekir. Onay veri/KDV kontrollerini atlatmaz. Boş düzenleme 400; mevcut olmayan/yabancı fiş 404; aktarılmakta olan veya okuma sonrası eş zamanlı değişmiş fiş 409. Veri düzeltmesi işleme durumunu/hatasını yeniden hesaplar, aktarım geçmişini/hatasını korur. Aktarılmış fiş düzeltilse bile yeniden aktarılamaz.
+HTTP 200 cevabı güncellenmiş tam model + durum alanlarıdır. Düzenlenebilir alanlar: `businessName`, `businessTaxNo`, `receiptNumber`, `totalAmount`, `vatAmount`, `vatRate`, `transactionDate`, `transactionType`, `paymentType`, `vatBreakdown`. PATCH tarihini ISO gönderin. Detay verilmiş ve boş değilse ana KDV gönderilmedikçe detay toplamından hesaplanır, tek/çoklu oran alanı güncellenir. Düzenlenebilir alan içeren PATCH, değişmeyen form değerleri dahil, kullanıcının kaydetme/onay işlemi kabul edilir ve eski OCR uyarılarını temizler. Yalnızca onay için `acknowledgeReview: true`, taslak düzenlemede uyarıları korumak için `acknowledgeReview: false` kullanılabilir; `INVALID_SOURCE_DATE` uyarısını kaldırmak için ayrıca gerçek `transactionDate` düzeltmesi gerekir. Onay veri/KDV kontrollerini atlatmaz. Boş düzenleme 400; mevcut olmayan/yabancı fiş 404; aktarılmakta olan veya okuma sonrası eş zamanlı değişmiş fiş 409. Veri düzeltmesi işleme durumunu/hatasını yeniden hesaplar, aktarım geçmişini/hatasını korur. Aktarılmış fiş düzeltilse bile yeniden aktarılamaz.
 
 ### Toplu aktarım ve retry
 
@@ -267,3 +267,15 @@ S3 ve MongoDB tek transaction paylaşmaz. Process çökmesi `EXPORTING` ve kalı
 Güncel hızlı tarama sözleşmesi, veri modelleri, kuyruk, retry, güvenli index hazırlığı, test sonuçları ve teslimat raporu [QUICK_SCAN_API_CONTRACT.md](QUICK_SCAN_API_CONTRACT.md) dosyasındadır.
 
 QUICK, kaydedilebilir gerçek alanları olan tutarsız/uyarı içeren fişleri `REVIEW_REQUIRED` olarak saklayabilir. Zorunlu kaynak verisi eksikse yapay Receipt oluşturmaz. STANDARD otomatik kayıt/aktarım yapmaz. Kota onayı bekleyen yeni QUICK fişlerde `canExport=false`, `cannotExportReason=QUOTA_PENDING` döner. Otomatik aktarım `UNKNOWN` geçmişi olan fişleri atlar; mevcut manuel UNKNOWN seçimi korunur. Mevcut workbook kilidi ve belirsiz yazımın operasyonel kurtarma kuralları değişmez.
+
+## PATCH tekrar güncelleme ve çakışma tanılaması
+
+`PATCH /receipts/:id` yalnızca URL'deki oturum sahibine ait `_id` üzerinde çalışır; upsert/insert veya kota düşümü yapmaz. Aynı düzenleme alanlarının aynı değerlerle tekrar gönderilmesi geçerlidir ve 200 döner. Değişmeyen kimlik/finansal alanları yeniden `$set` etmez; güncel doğrulama ve açık review onayı mevcut kurallarla uygulanır. Düzenlenebilir alanları kaydetmek kaynak OCR uyarılarını onaylar; ayrıca `acknowledgeReview=true` gerekmez. `acknowledgeReview=false` taslak düzenlemede uyarıları korur. Yanıttaki `needsReview`, güncel `processingStatus` üzerinden hesaplanır; `canExport` ayrıca kota ve aktarım durumunu kontrol eder.
+
+Düzenleme tarihi takvim günü olarak ele alınır. Örneğin `2026-12-01T00:00:00.000` ve açık saat dilimi içeren aynı tarih, sunucu saat dilimine göre farklı bir güne kaydırılmaz. Aynı UTC takvim günü üzerinde eski kayıttaki saat bileşeni tekrar yazılmaz; bu işlem veri migration'ı değildir. Gerçek tarih değişikliği UTC gün başlangıcına normalize edilir; geçersiz takvim günü 400 döner.
+
+Gerçek bir başka kayıtla unique indeks çakışmasında 409 devam eder. `code=RECEIPT_IDENTITY_CONFLICT` ve `conflictingReceiptId`, aynı kullanıcıya ait diğer kaydı belirtir. Çakışan kayıt belirlenemezse `code=RECEIPT_UNIQUE_CONFLICT`, `conflictingReceiptId=null` döner. Başka kullanıcının kaydı bu sorguda aranmaz veya ID'si açılmaz. Kayıtlar otomatik birleştirilmez; aktarım geçmişi ve kota ledger'ı korunur. Aktarılmakta olan fiş ve eş zamanlı durum değişikliği korumaları devam eder.
+
+Geçici PATCH response logu `update.storedIdentity`, `update.attemptedIdentity`, `update.changedFields` ve duplicate hatasında `conflict` bilgilerini içerir. Bu alanlar yalnızca tanılama logundadır; normal başarılı response'a eklenmez.
+
+Doğrulama: helper/controller birim turunda 35 test, geçici localhost MongoDB'de gerçek unique indekslerle 6 entegrasyon testi ve production build geçti. Entegrasyon testi yalnızca `RECEIPT_PATCH_TEST_MONGO=mongodb://127.0.0.1:<port>` veya localhost URI'sini kabul eder; kendine ait rastgele veritabanında çalışıp yalnızca onu siler.

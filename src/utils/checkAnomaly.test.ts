@@ -10,6 +10,10 @@ const receipt: ReceiptData = {
   vatBreakdown: [{ vatRate: 1, vatAmount: 4.44 }, { vatRate: 20, vatAmount: 19.99 }],
 };
 describe('VAT reconciliation', () => {
+  it('does not classify optional seller tax identity as an anomaly', () => {
+    expect(checkAnomaly({ ...receipt, extractionWarnings: ['invalid_business_tax_number'] })).toBe(false);
+    expect(checkAnomaly({ ...receipt, extractionWarnings: ['invalid_business_tax_number', 'vat_evidence_incomplete'] })).toBe(true);
+  });
   it('accepts the IMG_6934 expected amounts', () => expect(checkAnomaly(receipt)).toBe(false));
   it('flags VAT-inclusive amounts mistaken for VAT', () => {
     expect(checkAnomaly({ ...receipt, vatBreakdown: [
